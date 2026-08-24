@@ -75,9 +75,13 @@ function Machine:normalize_fuel(player)
         self.fuel = Fuel.init(self, default_fuel_proto)  -- builds temperature_data implicitly
         self.fuel:apply_temperature_default(player)
     else  -- make sure the fuel is of the right combined category
-        if burner.combined_category ~= self.fuel.proto.category then
+        if burner.combined_category ~= self.fuel.proto.combined_category then
             local proto = prototyper.util.find("fuels", self.fuel.proto.name, burner.combined_category)  ---@as FPFuelPrototype
             self.fuel:set_proto(proto, player)
+        else
+            -- The category can stay the same while the machine's fluid box allows other temperatures
+            self.fuel:rebuild_temperature_data()
+            if self.fuel.temperature == nil then self.fuel:apply_temperature_default(player) end
         end
     end
 end
@@ -101,13 +105,15 @@ function Machine:uses_effects()
     return self.proto.effect_receiver.uses_module_effects
 end
 
----@param proto FPModulePrototype
+---@param proto FPModulePrototype | FPPackedPrototype
 ---@return boolean
 function Machine:allows_module(proto)
-    return not self.proto.simplified and
-           lib.effects.is_compatible(self.proto--[[@as FPMachinePrototype]], proto) and
-           not self.parent.recipe.proto.simplified and
-           lib.effects.is_compatible(self.parent.recipe.proto--[[@as FPRecipePrototype]], proto)
+    local recipe_proto = self.parent.recipe.proto
+    if self.proto.simplified or recipe_proto.simplified or proto.simplified then return false end
+    local module_proto = proto  ---@as FPModulePrototype
+
+    return lib.effects.is_compatible(self.proto--[[@as FPMachinePrototype]], module_proto) and
+           lib.effects.is_compatible(recipe_proto--[[@as FPRecipePrototype]], module_proto)
 end
 
 
@@ -121,7 +127,7 @@ function Machine:get_speed()
 
     if category == nil or category == "mining_drill" then
         return speed
-    elseif category == "boiler" or category == "offshore_pump" then
+    elseif category == "boiler" or category == "offshore_pump" or category == "generator" then
         return speed * self.quality_proto.default_multiplier
     elseif category == "launcher" then
         return LAUNCHER_DATA[self.proto.name][self.quality_proto.name].speed
@@ -140,7 +146,7 @@ function Machine:get_energy_usage()
 
     if category == nil or category == "mining_drill" or category == "offshore_pump" then
         return energy_usage
-    elseif category == "boiler" then
+    elseif category == "boiler" or category == "generator" then
         return energy_usage * self.quality_proto.default_multiplier
     elseif category == "launcher" then
         return LAUNCHER_DATA[self.proto.name][self.quality_proto.name].energy_usage
@@ -160,7 +166,7 @@ function Machine:get_resource_drain_rate()
 
     if self.proto.prototype_category == "mining_drill" then
         return resource_drain_rate * self.quality_proto.mining_drill_resource_drain_multiplier
-    else  -- "crafter" | "boiler"| "offshore_pump" | nil
+    else  -- "crafter" | "launcher" | "boiler" | "offshore_pump" | "generator" | nil
         return resource_drain_rate
     end
 end
@@ -173,15 +179,55 @@ function Machine:get_module_limit()
     local limit = self.proto.module_limit
     local category = self.proto.prototype_category
 
-    if category == nil or category == "boiler" or category == "offshore_pump" then
+    if category == nil or category == "boiler" or category == "offshore_pump" or category == "generator" then
         return limit
     elseif not self.proto.quality_affects_module_slots then
         return limit
     elseif category == "mining_drill" then
         return limit + self.quality_proto.mining_drill_module_slots_bonus
-    else  -- "crafter"
+    else  -- "crafter" | "launcher"
         return limit + self.proto.module_slots_quality_bonus[self.quality_proto.name]
     end
+end
+
+---@return number?
+function Machine:get_fluid_usage_per_tick()
+    ---@cast self.proto FPMachinePrototype
+    ---@cast self.quality_proto FPQualityPrototype
+
+    local burner = self.proto.burner
+    local fluid_usage_per_tick = (burner) and burner.fluid_usage_per_tick or nil
+    if fluid_usage_per_tick == nil then return nil end
+
+    if self.proto.prototype_category == "generator" then
+        return fluid_usage_per_tick * self.quality_proto.default_multiplier
+    end
+    return fluid_usage_per_tick
+end
+
+
+--- The fraction of the energy this machine wants that its fuel can actually supply, which it runs at.
+--- A fluid energy source only moves so much fluid per tick, capping the energy it can deliver.
+--- Also determines the share of the fuel's energy that is wasted, which happens when a source
+--- that doesn't scale its usage takes in more energy than the machine can use.
+---@return number performance
+---@return number wasted_share
+function Machine:get_fuel_performance()
+    if self.fuel == nil then return 1, 0 end
+
+    local burner = self.proto.burner
+    local fuel_value = self.fuel:get_fuel_value()
+    local fluid_usage_per_tick = self:get_fluid_usage_per_tick()
+    if burner == nil or fluid_usage_per_tick == nil or fuel_value == nil then return 1, 0 end
+
+    local consumption = self.parent.total_effects.consumption / MAGIC_NUMBERS.effect_precision
+    local wanted = self:get_energy_usage() * (1 + consumption)
+    if wanted <= 0 then return 1, 0 end
+
+    -- Both sides scale with the machine count, so this ratio is a per-machine constant
+    local ratio = (fluid_usage_per_tick * fuel_value * burner.effectivity) / wanted
+    local wasted_share = (not burner.scale_fluid_usage and ratio > 1) and (1 - 1/ratio) or 0
+    return math.min(1, ratio), wasted_share
 end
 
 
@@ -219,7 +265,7 @@ end
 ---@return string? error
 function Machine:paste(object, player)
     if object.class == "Machine" then  ---@cast object Machine
-        local corresponding_proto = prototyper.util.find("machines", object.proto.name, self.proto.combined_category)   ---@as FPMachinePrototype?
+        local corresponding_proto = prototyper.util.find("machines", object.proto.name, self.proto.combined_category)  ---@as FPMachinePrototype?
 
         if corresponding_proto == nil or not self.parent:is_machine_compatible(corresponding_proto) then
             return false, "incompatible"
@@ -234,6 +280,7 @@ function Machine:paste(object, player)
         if object.fuel then
             self.fuel = object.fuel
             self.fuel--[[@cast -nil]].parent = self
+            self:normalize_fuel(player)
         end
 
         self.module_set = object.module_set
@@ -291,8 +338,9 @@ local function unpack(packed_self, parent)
     return unpacked_self
 end
 
+---@param player LuaPlayer
 ---@return Machine clone
-function Machine:clone()
+function Machine:clone(player)
     local clone = unpack(self:pack(false), self.parent)
 
     -- Copy these over so we don't need to run the solver
@@ -302,13 +350,14 @@ function Machine:clone()
         clone.fuel.satisfied_amount = self.fuel.satisfied_amount
     end
 
-    clone:validate()
+    clone:validate(player)
     return clone
 end
 
 
+---@param player LuaPlayer
 ---@return boolean valid
-function Machine:validate()
+function Machine:validate(player)
     local recipe_category = self.parent.recipe.proto.combined_category
     if recipe_category ~= self.proto.combined_category then
         local corresponding_proto = prototyper.util.find("machines", self.proto.name, recipe_category)  ---@as FPMachinePrototype?
@@ -346,10 +395,10 @@ function Machine:validate()
             }
             self.fuel = Fuel.init(self, fuel_proto)
         end
-        if self.fuel then self.valid = self.fuel:validate() and self.valid end
+        if self.fuel then self.valid = self.fuel:validate(player) and self.valid end
     end
 
-    self.valid = self.module_set:validate() and self.valid
+    self.valid = self.module_set:validate(player) and self.valid
 
     return self.valid
 end

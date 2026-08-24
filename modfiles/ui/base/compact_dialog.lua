@@ -1,4 +1,23 @@
--- The main GUI parts for the compact dialog
+-- ** UTIL **
+---@param player LuaPlayer
+---@return integer width
+---@return integer maximal_height
+local function get_compact_frame_dimensions(player)
+    local scaled_resolution = lib.gui.calculate_scaled_resolution(player)
+    local compact_width_percentage = lib.globals.preferences(player).compact_width_percentage
+    local width = scaled_resolution.width * (compact_width_percentage / 100)  ---@as integer
+    local maximal_height = scaled_resolution.height * 0.8  ---@as integer
+    return width, maximal_height
+end
+
+---@param player LuaPlayer
+---@param frame LuaGuiElement
+local function set_compact_frame_location(player, frame)
+    local scale = player.display_scale  ---@as integer
+    frame.location = {x = 10 * scale, y = 63 * scale}
+end
+
+
 ---@param floor Floor
 ---@param frame_width int32
 ---@return integer
@@ -45,8 +64,7 @@ local function determine_table_height(floor, column_counts)
 
             if line.class == "Line" then
                 if column == "ingredients" and line.machine.fuel then item_count = item_count + 1 end
-                local recipe_proto = line.recipe.proto  ---@as FPRecipePrototype
-                local catalysts = recipe_proto.catalysts[column--[[@as "ingredients" | "products"]]]
+                local catalysts = line.recipe.catalysts[column--[[@as "ingredients" | "products"]]]
                 if catalysts then item_count = item_count + table_size(catalysts) end
             end
 
@@ -108,7 +126,8 @@ local function add_checkmark_button(parent_flow, line, relevant_line)
     ---@class CheckmarkCompactLineTags
     ---@field line_id ObjectID
     local tags = {mod="fp", on_gui_checked_state_changed="checkmark_compact_line", line_id=line.id}
-    parent_flow.add{type="checkbox", tags=tags, state=relevant_line.done, mouse_button_filter={"left"}}
+    local checkbox = parent_flow.add{type="checkbox", tags=tags, state=relevant_line.done, mouse_button_filter={"left"}}
+    checkbox.style.left_margin = 8
 end
 
 ---@param parent_flow LuaGuiElement
@@ -124,7 +143,7 @@ local function add_recipe_button(parent_flow, line, relevant_line, metadata)
             style = "fflib_slot_button_orange_small"
             note = {"fp.lines_not_marked_done"}
         else
-            style = "fflib_slot_button_grayscale_small"
+            style = "fflib_slot_button_default_grayscale_small"
         end
     end
 
@@ -153,7 +172,7 @@ local function add_modules_flow(parent_flow, line, module_set, metadata)
             or {"fp.tt_title_with_note", module.proto.localised_name, quality_proto.rich_text}
         local number_line = {"", "\n", module.amount, " ", {"fp.pl_module", module.amount}}
         local tooltip = {"", title_line, number_line, "\n", metadata.action_tooltips["act_on_compact_module"]}
-        local style = (line.done) and "fflib_slot_button_grayscale_small" or "fflib_slot_button_default_small"
+        local style = (line.done) and "fflib_slot_button_default_grayscale_small" or "fflib_slot_button_default_small"
 
         ---@class ActOnCompactModuleTags
         ---@field module_id ObjectID
@@ -180,7 +199,7 @@ local function add_machine_flow(parent_flow, line, metadata)
             or {"fp.tt_title_with_note", machine_proto.localised_name, quality_proto.rich_text}
         local amount, tooltip_line = lib.format.machine_amount(machine.amount, true)
         local tooltip = {"", title_line, tooltip_line, "\n", metadata.action_tooltips["act_on_compact_machine"]}
-        local style = (line.done) and "fflib_slot_button_grayscale_small" or "fflib_slot_button_default_small"
+        local style = (line.done) and "fflib_slot_button_default_grayscale_small" or "fflib_slot_button_default_small"
 
         ---@class ActOnCompactMachineTags
         ---@field line_id ObjectID
@@ -208,7 +227,7 @@ local function add_beacon_flow(parent_flow, line, metadata)
             or {"fp.tt_title_with_note", beacon_proto.localised_name, quality_proto.rich_text}
         local number_line = {"", "\n", beacon.amount, " ", {"fp.pl_beacon", beacon.amount}}
         local tooltip = {"", title_line, number_line, "\n", metadata.action_tooltips["act_on_compact_beacon"]}
-        local style = (line.done) and "fflib_slot_button_grayscale_small" or "fflib_slot_button_default_small"
+        local style = (line.done) and "fflib_slot_button_default_grayscale_small" or "fflib_slot_button_default_small"
 
         ---@class ActOnCompactBeaconTags
         ---@field line_id ObjectID
@@ -240,7 +259,7 @@ local function add_item_flow(line, relevant_line, item_category, button_color, m
         local proto, type = item.proto, item.proto.type
 
         local amount, number_tooltip = nil, nil
-        button_color = (relevant_line.done) and "grayscale" or button_color
+        button_color = (relevant_line.done) and "default_grayscale" or button_color
         local name_line = {"", {"fp.tt_title", {"", proto.localised_name}}}
         local action_line, temperature_line = "", ""  ---@type LocalisedString, LocalisedString
 
@@ -304,17 +323,30 @@ local function add_item_flow(line, relevant_line, item_category, button_color, m
     ---@cast line Line
 
     if item_category == "products" or item_category == "ingredients" then
-        local recipe_proto = line.recipe--[[@cast -nil]].proto  ---@as FPRecipePrototype
-        for _, item in pairs(recipe_proto.catalysts[item_category]) do
-            local item_proto = prototyper.util.find("items", item.name, item.type)  ---@as FPItemPrototype
+        for _, item in pairs(line.recipe.catalysts[item_category]) do
+            local proto = item.proto
 
-            local amount, number_tooltip = item_views.process_item(metadata.player, item_proto,
+            local amount, number_tooltip = item_views.process_item(metadata.player, proto,
                 (item.amount * line.production_ratio), line.machine.amount)
-            local title_line = {"fp.tt_title_with_note", item_proto.localised_name, {"fp.catalyst"}}
+
+            ---@type LocalisedString, LocalisedString
+            local name_line, temperature_line = {"", {"fp.tt_title_with_note",
+                proto.localised_name, {"fp.catalyst"}}}, ""
+
+            -- Ingredient catalysts carry the base fluid proto, so their temperature needs spelling out
+            if item_category == "ingredients" and proto.type == "fluid" then
+                local temperature_data = line.recipe.temperature_data[proto.name]
+                table.insert(name_line--[[@as table]], temperature_data.annotation)
+                temperature_line = {"fp.configured_temperature", line.recipe:get_temperature(proto)}  ---@as LocalisedString
+            end
+
             local number_line = (number_tooltip) and {"", "\n", number_tooltip} or ""
 
-            item_table.add{type="sprite-button", sprite=item_proto.sprite, number=amount,
-                tooltip={"", title_line, number_line}, style="fflib_slot_button_blue_small"}
+            -- Slots in ahead of the special items, which stay at the end alongside the fuel
+            item_table.add{type="sprite-button", sprite=proto.sprite, number=amount,
+                tooltip={"", name_line, temperature_line, number_line},
+                style="fflib_slot_button_blue_small", index=first_special_index}
+            if first_special_index then first_special_index = first_special_index + 1 end
         end
     end
 
@@ -340,7 +372,7 @@ local function add_item_flow(line, relevant_line, item_category, button_color, m
             end
         end
 
-        style = (relevant_line.done) and "fflib_slot_button_grayscale_small" or style
+        style = (relevant_line.done) and "fflib_slot_button_default_grayscale_small" or style
         local number_line = (number_tooltip) and {"", "\n", number_tooltip} or ""
         local tooltip = {"", name_line, temperature_line, number_line, "\n",
             metadata.action_tooltips["act_on_compact_item"]}
@@ -443,8 +475,7 @@ local function refresh_compact_header(player, factory)
 end
 
 ---@param player LuaPlayer
----@param factory Factory
-local function refresh_compact_production(player, factory)
+local function refresh_compact_production(player)
     local ui_state = lib.globals.ui_state(player)
     local compact_elements = ui_state.compact_elements
 
@@ -480,11 +511,9 @@ local function refresh_compact_production(player, factory)
     }
 
     for line in floor:iterator() do -- build the individual lines
-        local relevant_line = (line.class == "Floor") and line.first or line  ---@as Line
-        if not relevant_line.active or not relevant_line:get_surface_compatibility().overall
-                or (not factory.matrix_solver_active and relevant_line.recipe.production_type == "consume") then
-            goto skip_line
-        end
+        local relevant_line = (line.class == "Floor") and line.first or line  ---@cast relevant_line Line
+        -- Lines that produce nothing have nothing to build, so they are left out entirely
+        if relevant_line:get_status() ~= nil then goto skip_line end
 
         -- Recipe and Checkmark
         local recipe_flow = production_table.add{type="flow", direction="horizontal"}
@@ -518,7 +547,7 @@ local function refresh_compact_factory(player)
     ui_state.compact_elements.item_buttons = {}
 
     refresh_compact_header(player, factory)
-    refresh_compact_production(player, factory)
+    refresh_compact_production(player)
 end
 
 ---@param player LuaPlayer
@@ -545,7 +574,11 @@ local function build_compact_factory(player)
     -- Flow navigation
     local flow_navigation = subheader.add{type="flow", direction="horizontal"}
     flow_navigation.style.vertical_align = "center"
-    flow_navigation.style.margin = {4, 4, 4, 8}
+    flow_navigation.style.margin = 4
+
+    -- This is necessary to work around scrolling/squashing issues
+    local width, _ = get_compact_frame_dimensions(player)
+    flow_navigation.style.width = width - 40
 
     local label_name = flow_navigation.add{type="label"}
     label_name.style.font = "heading-2"
@@ -553,7 +586,7 @@ local function build_compact_factory(player)
     compact_elements["name_label"] = label_name
 
     local label_level = flow_navigation.add{type="label"}
-    label_level.style.margin = {0, 6, 0, 6}
+    label_level.style.margin = {0, 6}
     compact_elements["level_label"] = label_level
 
     ---@class ChangeCompactFloorTags
@@ -575,6 +608,7 @@ local function build_compact_factory(player)
         tooltip={"fp.compact_toggle_ingredients"}, tags={mod="fp", on_gui_click="toggle_compact_ingredients"},
         style="fp_sprite-button_rounded_icon", mouse_button_filter={"left"}}
     button_ingredients.style.padding = 0
+    button_ingredients.style.left_margin = 8
     compact_elements["ingredient_toggle"] = button_ingredients
 
     -- Ingredients frame
@@ -595,7 +629,7 @@ local function build_compact_factory(player)
     table_production.vertical_centering = false
     table_production.style.horizontal_spacing = 12
     table_production.style.vertical_spacing = 8
-    table_production.style.padding = {4, 8}
+    table_production.style.padding = {4, 0}
     compact_elements["production_table"] = table_production
 
     refresh_compact_factory(player)
@@ -769,7 +803,7 @@ factory_listeners.gui = {
             name = "act_on_compact_ingredient",
             actions_table = {
                 put_into_cursor = {shortcut="left", show=true},
-                factoriopedia = {shortcut="alt-right", show=true}
+                factoriopedia = {shortcut="alt-left", show=true}
             },
             handler = handle_ingredient_click
         },
@@ -777,14 +811,14 @@ factory_listeners.gui = {
             name = "act_on_compact_recipe",
             actions_table = {
                 open_subfloor = {shortcut="left", show=true},
-                factoriopedia = {shortcut="alt-right", show=true}
+                factoriopedia = {shortcut="alt-left", show=true}
             },
             handler = handle_recipe_click
         },
         {
             name = "act_on_compact_module",
             actions_table = {
-                factoriopedia = {shortcut="alt-right", show=true}
+                factoriopedia = {shortcut="alt-left", show=true}
             },
             handler = handle_module_click
         },
@@ -792,7 +826,7 @@ factory_listeners.gui = {
             name = "act_on_compact_machine",
             actions_table = {
                 put_into_cursor = {shortcut="left", show=true},
-                factoriopedia = {shortcut="alt-right", show=true}
+                factoriopedia = {shortcut="alt-left", show=true}
             },
             handler = handle_machine_click
         },
@@ -800,7 +834,7 @@ factory_listeners.gui = {
             name = "act_on_compact_beacon",
             actions_table = {
                 put_into_cursor = {shortcut="left", show=true},
-                factoriopedia = {shortcut="alt-right", show=true}
+                factoriopedia = {shortcut="alt-left", show=true}
             },
             handler = handle_beacon_click
         },
@@ -808,7 +842,7 @@ factory_listeners.gui = {
             name = "act_on_compact_item",
             actions_table = {
                 put_into_cursor = {shortcut="left", show=true},
-                factoriopedia = {shortcut="alt-right", show=true}
+                factoriopedia = {shortcut="alt-left", show=true}
             },
             handler = handle_item_click
         }
@@ -867,24 +901,6 @@ factory_listeners.player = {
 }
 
 
--- ** UTIL **
--- Set frame dimensions in a relative way, taking player resolution and scaling into account
----@param player LuaPlayer
----@param frame LuaGuiElement
-local function set_compact_frame_dimensions(player, frame)
-    local scaled_resolution = lib.gui.calculate_scaled_resolution(player)
-    local compact_width_percentage = lib.globals.preferences(player).compact_width_percentage
-    frame.style.width = scaled_resolution.width * (compact_width_percentage / 100)  ---@as integer
-    frame.style.maximal_height = scaled_resolution.height * 0.8  ---@as integer
-end
-
----@param player LuaPlayer
----@param frame LuaGuiElement
-local function set_compact_frame_location(player, frame)
-    local scale = player.display_scale  ---@as integer
-    frame.location = {x = 10 * scale, y = 63 * scale}
-end
-
 
 -- ** TOP LEVEL **
 compact_dialog = {}
@@ -909,9 +925,12 @@ function compact_dialog.rebuild(player, default_visibility)
 
     local frame_compact_dialog = player.gui.screen.add{type="frame", direction="vertical",
         visible=interface_visible, name="fp_frame_compact_dialog"}
-    set_compact_frame_location(player, frame_compact_dialog)
-    set_compact_frame_dimensions(player, frame_compact_dialog)
     ui_state.compact_elements["compact_frame"] = frame_compact_dialog
+
+    local width, maximal_height = get_compact_frame_dimensions(player)
+    frame_compact_dialog.style.width = width
+    frame_compact_dialog.style.maximal_height = maximal_height
+    set_compact_frame_location(player, frame_compact_dialog)
 
     -- Title bar
     local flow_title_bar = frame_compact_dialog.add{type="flow", direction="horizontal", style="frame_header_flow",

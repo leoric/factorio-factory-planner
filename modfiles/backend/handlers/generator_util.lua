@@ -2,7 +2,6 @@ local _util = {}
 
 -- ** LOCAL UTIL **
 ---@alias RecipeItem FormattedProduct | Ingredient
----@alias IndexedItemList table<ItemType, table<ItemName, { index: number, item: RecipeItem }>>
 ---@alias ItemList table<ItemType, table<ItemName, RecipeItem>>
 ---@alias ItemTypeCounts { items: number, fluids: number }
 
@@ -53,7 +52,7 @@ local function generate_formatted_product(product)
     if product.type == "fluid" then
         local fluid = prototypes.fluid[product.name]
         formatted_product.temperature = product.temperature or fluid.default_temperature
-        formatted_product.name = product.name .. "-" .. formatted_product.temperature
+        formatted_product.name = lib.temperature.name_with(product.name, formatted_product.temperature)
         formatted_product.base_name = product.name
     end
 
@@ -83,24 +82,16 @@ local function combine_identical_products(item_list)
 end
 
 ---@param item_list RecipeItem[]
----@return IndexedItemList
-local function create_type_indexed_list(item_list)
-    local indexed_list = {item = {}, fluid = {}, entity = {}}  ---@type IndexedItemList
+---@return ItemTypeCounts
+local function determine_item_type_counts(item_list)
+    local counts = {items = 0, fluids = 0}  ---@type ItemTypeCounts
 
-    for index, item in pairs(item_list) do
-        indexed_list[item.type][item.name] = {index = index, item = lib.flib.shallow_copy(item)}
+    for _, item in pairs(item_list) do
+        if item.type == "item" then counts.items = counts.items + 1
+        elseif item.type == "fluid" then counts.fluids = counts.fluids + 1 end
     end
 
-    return indexed_list
-end
-
----@param indexed_items IndexedItemList
----@return ItemTypeCounts
-local function determine_item_type_counts(indexed_items)
-    return {
-        items = table_size(indexed_items.item),
-        fluids = table_size(indexed_items.fluid)
-    }
+    return counts
 end
 
 
@@ -127,7 +118,6 @@ function _util.format_recipe(recipe_proto, products, main_product, ingredients)
             base_ingredient.maximum_temperature = max_temp
         end
     end
-    local indexed_ingredients = create_type_indexed_list(ingredients)
 
 
     local formatted_products = {}  ---@type FormattedProduct[]
@@ -146,55 +136,14 @@ function _util.format_recipe(recipe_proto, products, main_product, ingredients)
         end
     end
     combine_identical_products(formatted_products)
-    local indexed_products = create_type_indexed_list(formatted_products)
 
 
-    -- Reduce item amounts for items that are both an ingredient and a product
-    recipe_proto.catalysts = {products={}, ingredients={}}
-    for _, items_of_type in pairs(indexed_ingredients) do
-        for _, ingredient in pairs(items_of_type) do
-            local peer_product = indexed_products[ingredient.item.type][ingredient.item.name]
-
-            if peer_product then
-                local difference = ingredient.item.amount - peer_product.item.amount
-
-                if difference < 0 then
-                    local item = lib.flib.shallow_copy(ingredient.item)
-                    item.amount = peer_product.item.amount + difference
-                    table.insert(recipe_proto.catalysts.ingredients,  item)
-
-                    ingredients[ingredient.index]--[[@cast -nil]].amount = nil
-                    formatted_products[peer_product.index]--[[@cast -nil]].amount = -difference
-                elseif difference > 0 then
-                    local item = lib.flib.shallow_copy(peer_product.item)
-                    item.amount = ingredient.item.amount - difference
-                    table.insert(recipe_proto.catalysts.products, item)
-
-                    ingredients[ingredient.index]--[[@cast -nil]].amount = difference
-                    formatted_products[peer_product.index]--[[@cast -nil]].amount = nil
-                else
-                    -- Nilled-out items are just shown as ingredient catalysts
-                    local item = lib.flib.shallow_copy(ingredient.item)
-                    table.insert(recipe_proto.catalysts.ingredients, item)
-
-                    ingredients[ingredient.index]--[[@cast -nil]].amount = nil
-                    formatted_products[peer_product.index]--[[@cast -nil]].amount = nil
-                end
-            end
-        end
-    end
-
-    -- Remove items after the fact so the iteration above doesn't break
-    for _, item_table in pairs{ingredients, formatted_products} do
-        for i = #item_table, 1, -1 do
-            if item_table[i].amount == nil then table.remove(item_table, i) end
-        end
-    end
-
+    -- Items that are both an ingredient and a product are reduced by the solver, since a fluid
+    -- ingredient's temperature is only picked per-line, and it decides whether they cancel at all
 
     recipe_proto.type_counts = {
-        products = determine_item_type_counts(indexed_products),
-        ingredients = determine_item_type_counts(indexed_ingredients)
+        products = determine_item_type_counts(formatted_products),
+        ingredients = determine_item_type_counts(ingredients)
     }
 
     recipe_proto.ingredients = ingredients
@@ -202,20 +151,42 @@ function _util.format_recipe(recipe_proto, products, main_product, ingredients)
 end
 
 
----@param normal_quality_value number
+---@param normal_quality_value number?
 ---@return number? base_value
 function _util.get_base_value(normal_quality_value)
     if normal_quality_value == nil then return nil end
     return normal_quality_value / prototypes.quality["normal"].default_multiplier
 end
 
--- Items are still name-keyed at this point in generation, before the final conversion to
--- id-keyed storage, so storage.prototypes.items can't be used with its regular (post-conversion) type here
+-- Items are still name-keyed at this point in generation, before the final conversion to id-keyed storage,
+-- so storage.prototypes.items can't be used with its regular (post-conversion) type here
 ---@param item_type "item" | "fluid"
 ---@return table<string, FPItemPrototype> members
 function _util.get_item_members(item_type)
     local named_items = storage.prototypes.items  ---@as NamedPrototypesWithCategory<FPItemPrototype>
     return named_items[item_type].members
+end
+
+-- Determines the recipes that the given silo can build its rocket parts with
+---@param silo_proto LuaEntityPrototype
+---@param recipes NamedPrototypes<FPRecipePrototype>
+---@return FPRecipePrototype[]
+function _util.silo_parts_recipes(silo_proto, recipes)
+    if silo_proto.fixed_recipe then
+        local recipe = recipes[silo_proto.fixed_recipe.name]
+        return (recipe and recipe.main_product) and {recipe} or {}
+    end
+
+    local categories = silo_proto.crafting_categories  ---@cast categories -nil
+    local parts_recipes = {}  ---@type FPRecipePrototype[]
+    for _, recipe in pairs(recipes) do
+        if recipe.main_product then
+            for category, _ in pairs(recipe.categories) do
+                if categories[category] then table.insert(parts_recipes, recipe); break end
+            end
+        end
+    end
+    return parts_recipes
 end
 
 -- Finds a sprite for the given entity prototype
@@ -239,7 +210,7 @@ function _util.determine_entity_sprite(proto)
 end
 
 
----@param effects ModuleEffects?
+---@param effects Effect?
 ---@return IntegerModuleEffects
 function _util.formatted_effects(effects)
     if effects == nil then return {} end
@@ -277,7 +248,7 @@ end
 ---@field uses_module_effects boolean
 ---@field uses_beacon_effects boolean
 ---@field uses_surface_effects boolean
----@field limits table<ModuleEffectName, EffectValueRange>
+---@field limits table<ModuleEffectName, IntegerEffectValueRange>
 
 ---@param proto LuaEntityPrototype?
 ---@return FormattedEffectReceiver effect_receiver
@@ -290,6 +261,7 @@ function _util.format_effect_receiver(proto)
             uses_module_effects = false,
             uses_beacon_effects = false,
             uses_surface_effects = false,
+            uses_local_effects = false,
             consumption_limits = {low = -0.8, high = 1000},
             speed_limits = {low = -0.8, high = 1000},
             productivity_limits = {low = -0.8, high = 1000},
@@ -298,7 +270,7 @@ function _util.format_effect_receiver(proto)
         }
     else
         local base_effect = effect_receiver.base_effect  -- can be nil
-        effect_receiver.base_effect = _util.formatted_effects(base_effect)  ---@as ModuleEffects
+        effect_receiver.base_effect = _util.formatted_effects(base_effect)  ---@as Effect
     end
 
     local module_limit = (proto) and proto.module_inventory_size or 0
@@ -316,7 +288,11 @@ function _util.format_effect_receiver(proto)
     local formatted = effect_receiver  ---@as FormattedEffectReceiver
     formatted.limits = {}
     for name, _ in pairs(lib.effects.blank) do
-        formatted.limits[name] = effect_receiver[name .. "_limits"]
+        local limits = effect_receiver[name .. "_limits"]
+        formatted.limits[name] = {
+            low = math.floor(limits.low * MAGIC_NUMBERS.effect_precision),
+            high = math.floor(limits.high * MAGIC_NUMBERS.effect_precision)
+        }
         effect_receiver[name .. "_limits"] = nil
     end
 
@@ -324,35 +300,86 @@ function _util.format_effect_receiver(proto)
 end
 
 
+---@param fluid_box LuaFluidBoxPrototype
+---@return boolean
+local function connects_to_pipes(fluid_box)
+    for _, connection in pairs(fluid_box.pipe_connections) do
+        for _, category in pairs(connection.connection_category) do
+            -- This avoids catching internal-only connection for multi-part machines
+            -- It could drop legit pipe categories, but I don't know of any such cases
+            if category == "default" then return true end
+        end
+    end
+    return false
+end
+
+---@class BoilerConversion
+---@field input LuaFluidPrototype
+---@field output LuaFluidPrototype
+---@field minimum_temperature double
+---@field maximum_temperature double
+---@field goal_temperature double
+
+-- Determines every fluid conversion a boiler can actually carry out
 ---@param proto LuaEntityPrototype
----@return string? category
----@return LuaFluidBoxPrototype? input
----@return LuaFluidBoxPrototype? output
-function _util.get_boiler_data(proto)
+---@return BoilerConversion[]
+function _util.get_boiler_conversions(proto)
+    local source = proto.fluid_energy_source_prototype
     local input, output  ---@type LuaFluidBoxPrototype, LuaFluidBoxPrototype
-    -- Need to find the right fluidboxes by iterating manually
+
     for _, fluid_box in pairs(proto.fluidbox_prototypes) do
-        if fluid_box.production_type == "input-output" or fluid_box.production_type == "input" then
-            input = fluid_box
-        elseif fluid_box.production_type == "output" then
-            output = fluid_box
+        -- A fluid energy source puts its own boxes in this list, where they could pass for the input
+        if source == nil or (fluid_box ~= source.fluid_box and fluid_box ~= source.output_fluid_box) then
+            if fluid_box.production_type == "input-output" or fluid_box.production_type == "input" then
+                -- An input nothing can be piped into makes the boiler unusable
+                if connects_to_pipes(fluid_box) then input = fluid_box end
+            elseif fluid_box.production_type == "output" then
+                output = fluid_box
+            end
+        end
+    end
+    if input == nil then return {} end  -- without an input it can't do anything
+
+    -- Only this mode has a target temperature, and only it uses the output fluidbox at all
+    -- The other one tops the fluid out at its own maximum, where it stays the same fluid
+    local separate_pipe = (proto.boiler_mode == "output-to-separate-pipe")
+    local conversions = {}  ---@type BoilerConversion[]
+
+    ---@param fluid_proto LuaFluidPrototype
+    local function add_conversion(fluid_proto)
+        local output_proto, goal_temperature = fluid_proto, 0.0  ---@type LuaFluidPrototype, double
+
+        if separate_pipe then
+            output_proto = (output ~= nil and output.filter) or fluid_proto
+            goal_temperature = proto.target_temperature--[[@as double]]
+        else
+            goal_temperature = math.min(fluid_proto.max_temperature, input.maximum_temperature or math.huge)
+        end
+
+        -- A goal not above the default temperature can't be achieved
+        if goal_temperature <= fluid_proto.default_temperature then return end
+
+        table.insert(conversions, {
+            input = fluid_proto,
+            output = output_proto,
+            minimum_temperature = math.max(input.minimum_temperature or -math.huge,
+                fluid_proto.default_temperature),
+            maximum_temperature = math.min(input.maximum_temperature or math.huge,
+                fluid_proto.max_temperature, goal_temperature),
+            goal_temperature = goal_temperature
+        })
+    end
+
+    if input.filter then
+        add_conversion(input.filter)
+    else  -- an unfiltered boiler takes in any fluid that can actually be put into it
+        for _, fluid_proto in pairs(prototypes.fluid) do
+            -- Parameters are blueprint placeholders, and hidden fluids aren't offered anywhere
+            if not fluid_proto.parameter and not fluid_proto.hidden then add_conversion(fluid_proto) end
         end
     end
 
-    if input == nil then return nil, nil, nil end  -- input needs to exist
-
-    local category = "boiler"
-    if proto.boiler_mode == "output-to-separate-pipe" then
-        category = category .. "-target-" .. proto.target_temperature
-    end
-    if output.filter ~= nil then
-        category = category .. "-output-" .. output.filter.name
-    end
-    if input.filter ~= nil then
-        category = category .. "-filter-" .. input.filter.name
-    end
-
-    return category, input, output
+    return conversions
 end
 
 
@@ -444,12 +471,30 @@ function _util.add_default_groups(proto)
     proto.subgroup = _util.generate_group_table(prototypes.item_subgroup["other"])
 end
 
+-- Puts the prototype in the groups of the item that places the given entity, so that custom
+-- ones can sit with the machines they relate to instead of in a group of their own
+---@param proto CustomItemDetails | FPRecipePrototype
+---@param entity_name string?
+function _util.add_entity_groups(proto, entity_name)
+    local entity = (entity_name) and prototypes.entity[entity_name] or nil
+    local items_to_place_this = (entity) and entity.items_to_place_this or nil
+    local first_item = (items_to_place_this) and items_to_place_this[1] or nil
+    local placing_item = (first_item) and prototypes.item[first_item.name] or nil
+
+    if placing_item == nil then
+        _util.add_default_groups(proto)
+    else
+        proto.group = _util.generate_group_table(placing_item.group)
+        proto.subgroup = _util.generate_group_table(placing_item.subgroup)
+    end
+end
+
 
 ---@param text LocalisedString
 ---@param color Color
 ---@return LocalisedString
 function _util.colored_rich_text(text, color)
-    return {"", "[color=", color.r, ",", color.g, ",", color.b, "]", text, "[/color]"}
+    return {"", "[color=", color.r, ",", color.g, ",", color.b, "]", text, "[/color]"}  ---@as LocalisedString
 end
 
 return _util

@@ -7,7 +7,7 @@
 ---@param enabled boolean
 ---@param action_to_take "import_string" | "select_factory"
 local function set_dialog_submit_button(modal_elements, enabled, action_to_take)
-    local message = (not enabled) and {"fp.importer_issue_" .. action_to_take} or nil
+    local message = (not enabled) and {"fp.importer_issue_" .. action_to_take} or ""  ---@type LocalisedString
     modal_dialog.set_submit_button_state(modal_elements, enabled, message)
 end
 
@@ -165,7 +165,7 @@ local function import_factories(player, _, _)
     local content_frame = modal_elements.content_frame
     local textfield_export_string = modal_elements.import_textfield
 
-    local import_table, error = lib.porter.process_export_string(textfield_export_string.text)
+    local import_table, error = lib.porter.process_export_string(player, textfield_export_string.text)
 
     ---@param caption LocalisedString
     local function add_info_label(caption)

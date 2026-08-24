@@ -1,9 +1,14 @@
 local sequential_engine = require("backend.calculation.sequential_engine")
 local matrix_engine = require("backend.calculation.matrix_engine")
+local simplex_engine = require("backend.calculation.simplex_engine")
 local structures = require("backend.calculation.structures")
+local SimpleItem = require("backend.data.SimpleItem")
+
+---@alias SolverName "sequential" | "simplex" | "gaussian"
 
 solver = {
-    util = {}
+    util = require("backend.calculation.solver_util"),
+    choices = {"sequential", "simplex", "gaussian"}  ---@type SolverName[]
 }
 
 -- ** LOCAL UTIL **
@@ -71,19 +76,16 @@ local function factory_products(factory)
     return products
 end
 
----@param line Line
----@return SolverItem[]?
-local function line_ingredients(line)
+---@param recipe Recipe
+---@return SolverItem[]
+local function line_ingredients(recipe)
     local ingredients = {}
-    for _, ingredient in pairs(line.recipe.proto--[[@as FPRecipePrototype]].ingredients) do
-        -- If any relevant ingredient has no temperature set, this line is invalid
-        if not line.recipe:is_temperature_configured(ingredient) then return nil end
-
+    for _, ingredient in pairs(recipe.ingredients) do
         table.insert(ingredients, {
-            name = line.recipe:get_name_with_temperature(ingredient),
+            name = recipe:get_name_with_temperature(ingredient),
             type = ingredient.type,
             amount = ingredient.amount,
-            temperature = line.recipe:get_temperature(ingredient)
+            temperature = recipe:get_temperature(ingredient)
         })  -- don't need min/max temperatures here
     end
     return ingredients
@@ -91,12 +93,13 @@ end
 
 ---@class FloorData
 ---@field id ObjectID
----@field products FormattedProduct[] | SolverItem[]
+---@field products (FormattedProduct | SolverItem)[]
 ---@field lines (LineData | SubfloorLineData)[]
 
 ---@class SubfloorLineData
 ---@field id ObjectID
 ---@field recipe_proto FPRecipePrototype
+---@field products FormattedProduct[]
 ---@field subfloor FloorData?
 
 ---@class LineData
@@ -104,9 +107,10 @@ end
 ---@field recipe_proto FPRecipePrototype
 ---@field recipe_energy double
 ---@field ingredients SolverItem[]
+---@field products FormattedProduct[]
 ---@field percentage number
 ---@field production_type RecipeProductionType
----@field priority_product_proto FPItemPrototype
+---@field priority_item_proto FPItemPrototype
 ---@field machine_proto FPMachinePrototype
 ---@field machine_limit MachineLimit
 ---@field machine_speed double
@@ -118,6 +122,10 @@ end
 ---@field beacon_power double
 ---@field fuel_proto AnyFPFuelPrototype?
 ---@field fuel_name string?
+---@field fuel_value number?
+---@field fuel_performance number
+---@field wasted_share number
+---@field fluid_usage_per_tick number?
 
 ---@alias MachineLimit {limit: number?, force_limit: boolean}
 
@@ -131,7 +139,7 @@ local function generate_floor_data(player, factory, floor, calculate_emissions)
     local floor_data = {
         id = floor.id,
         products = (floor.level == 1) and factory_products(factory)
-            or floor.first--[[@as Line]].recipe.proto--[[@as FPRecipePrototype]].products,
+            or floor.first--[[@as Line]].recipe.products,
         lines = {}
     }  ---@type FloorData
 
@@ -140,58 +148,57 @@ local function generate_floor_data(player, factory, floor, calculate_emissions)
 
         if line.class == "Floor" then  ---@cast line Floor
             line_data.recipe_proto = line.first--[[@as Line]].recipe.proto
+            line_data.products = line.first--[[@as Line]].recipe.products
             line_data.subfloor = generate_floor_data(player, factory, line, calculate_emissions)
             table.insert(floor_data.lines, line_data)
         else  ---@cast line Line
-            local relevant_line = (line.parent.level > 1) and line.parent.first or nil  ---@as Line
-            local recipe_proto = line.recipe.proto  ---@as FPRecipePrototype
-            local ingredients = line_ingredients(line)  -- builds in chosen temperatures
-            local fuel = line.machine.fuel
-
-            -- If a line has a percentage of zero or is inactive, it is not useful to the result of the factory
-            -- Alternatively, if this line is on a subfloor and the top line of the floor is useless, it is useless too
-            if (relevant_line and (relevant_line.percentage == 0 or not relevant_line.active))
-                    or line.percentage == 0 or not line.active or not line:get_surface_compatibility().overall
-                    or (not factory.matrix_solver_active and line.recipe.production_type == "consume")
-                    or ingredients == nil or (fuel and not fuel:is_temperature_configured()) then
-                set_blank_line(player, floor, line)  -- useless lines don't need to run through the solver
+            if line:get_blocker() ~= nil then
+                -- Useless lines don't need to run through the solver
+                set_blank_line(player, floor, line)
             else
                 local machine = line.machine
+                local recipe_proto = line.recipe.proto  ---@as FPRecipePrototype
+
                 line_data.recipe_proto = recipe_proto
                 line_data.recipe_energy = recipe_proto.energy
-                line_data.ingredients = ingredients
+                line_data.ingredients = line_ingredients(line.recipe)  -- bakes in temperatures
+                line_data.products = line.recipe.products
                 line_data.percentage = line.percentage  -- non-zero
                 line_data.production_type = line.recipe.production_type
-                line_data.priority_product_proto = line.recipe.priority_product
+                line_data.priority_item_proto = line.recipe.priority_item
                 line_data.machine_proto = machine.proto
                 line_data.machine_limit = {limit=machine.limit, force_limit=machine.force_limit}
-                line_data.machine_speed = machine:get_speed()
                 line_data.energy_usage = machine:get_energy_usage()
+                line_data.fluid_usage_per_tick = machine:get_fluid_usage_per_tick()
                 line_data.resource_drain_rate = machine:get_resource_drain_rate()
                 line_data.pollutant_type = (calculate_emissions) and factory.parent.location_proto.pollutant_type or nil
                 line_data.entities_require_heating = factory.parent.location_proto.entities_require_heating
-
-                -- Boiler recipe energy
-                if machine.proto.prototype_category == "boiler" then
-                    local goal_temperature = recipe_proto.products[1]--[[@cast -nil]].temperature  ---@as float
-                    local fluid_name = recipe_proto.ingredients[1]--[[@cast -nil]].name
-                    local heat_capacity = prototypes.fluid[fluid_name].heat_capacity
-                    local input_temperature = ingredients[1]--[[@cast -nil]].temperature  ---@as float
-                    line_data.recipe_energy = (goal_temperature - input_temperature) * heat_capacity
-                end
 
                 -- Effects - update line with recipe effects here if applicable
                 line.recipe:update_effects(player.force--[[@as LuaForce]], factory)
                 line_data.total_effects = line.total_effects
 
+                if machine.fuel ~= nil then
+                    line_data.fuel_proto = machine.fuel.proto
+                    line_data.fuel_name = machine.fuel:get_name_with_temperature()
+                    line_data.fuel_value = machine.fuel:get_fuel_value()
+                end
+
+                -- The machine needs to potentially run slower if fuel is insufficient
+                line_data.fuel_performance, line_data.wasted_share = machine:get_fuel_performance()
+                line_data.machine_speed = machine:get_speed() * line_data.fuel_performance
+
+                if machine.proto.prototype_category == "boiler" then
+                    local goal_temperature = recipe_proto.products[1]--[[@cast -nil]].temperature  ---@as float
+                    local input_temperature = line.recipe:get_temperature(
+                        recipe_proto.ingredients[1]--[[@cast -nil]])  ---@as float
+                    line_data.recipe_energy = (goal_temperature - input_temperature)
+                        * recipe_proto.heat_capacity--[[@as double]]
+                end
+
                 -- Beacon total - can be calculated here, which is faster and simpler
                 if line.beacon ~= nil and line.beacon.total_amount ~= nil then
                     line_data.beacon_power = line.beacon:get_total_power()
-                end
-
-                if fuel ~= nil then
-                    line_data.fuel_proto = fuel.proto
-                    line_data.fuel_name = fuel:get_name_with_temperature()
                 end
 
                 table.insert(floor_data.lines, line_data)
@@ -202,12 +209,6 @@ local function generate_floor_data(player, factory, floor, calculate_emissions)
     return floor_data
 end
 
-
----@class SimpleItem
----@field class "SimpleItem"
----@field proto FPItemPrototype
----@field amount number
----@field satisfied_amount number?
 
 ---@alias SolverItemCategory "products" | "byproducts" | "ingredients"
 
@@ -238,7 +239,7 @@ local function update_object_items(object, item_category, item_results)
         end
 
         if object.class ~= "Floor" or item_proto.type ~= "entity" or item_proto.special then
-            table.insert(item_list, {class="SimpleItem", proto=item_proto, amount=item_result.amount})
+            table.insert(item_list, SimpleItem.init(object, item_proto, item_result.amount))
         end
     end
 
@@ -253,62 +254,50 @@ local function set_zeroed_items(line, item_category, items)
     local item_list = {}
 
     for _, item in pairs(items) do
-        local item_proto = prototyper.util.find("items", item.name, item.type)
-        table.insert(item_list, {class="SimpleItem", proto=item_proto, amount=0})
+        local item_proto = prototyper.util.find("items", item.name, item.type)  ---@as FPItemPrototype
+        table.insert(item_list, SimpleItem.init(line, item_proto))
     end
 
     line[item_category] = item_list
 end
 
 
---- Goes through every line and setting their satisfied_amounts appropriately
 ---@param floor Floor
----@param product_class SolverClass?
-local function update_ingredient_satisfaction(floor, product_class)
-    product_class = product_class or structures.class.init()
+local function update_ingredient_satisfaction(floor)
+    local ingredient_deficit = structures.class.init()
+    for _, item in pairs(floor.ingredients) do
+        if floor.level == 1 then item.satisfied_amount = 0 end
+        structures.class.add(ingredient_deficit, item, item.amount - (item.satisfied_amount or 0))
+    end
 
-    ---@param ingredient SimpleItem | Fuel
-    ---@param name string
-    local function determine_satisfaction(ingredient, name)
-        local product_amount = product_class[ingredient.proto.type][name]
+    ---@param item SimpleItem | Fuel
+    ---@param item_name string
+    local function calculate_satisfation(item, item_name)
+        ---@cast item.proto -FPPackedPrototype
+        local unsatisfied_amount = ingredient_deficit[item.proto.type][item_name] ---@as number?
+        local deficit = math.min(unsatisfied_amount or 0, item.amount)
 
-        if product_amount ~= nil then
-            if product_amount >= ingredient.amount then
-                ingredient.satisfied_amount = ingredient.amount
-                structures.class.subtract(product_class, ingredient)
-            else  -- product_amount < ingredient.amount
-                ingredient.satisfied_amount = product_amount
-                structures.class.subtract(product_class, ingredient, product_amount)
-            end
-        else
-            ingredient.satisfied_amount = 0
+        item.satisfied_amount = item.amount - deficit
+        if item.satisfied_amount < MAGIC_NUMBERS.margin_of_error then item.satisfied_amount = 0 end
+
+        if deficit > 0 then
+            structures.class.subtract(ingredient_deficit, {name = item_name, type = item.proto.type, amount = deficit})
         end
     end
 
-    -- Iterates the lines from the bottom up, setting satisfaction amounts along the way
-    for line in floor:iterator(nil, floor:find_last(), "previous") do
-        if line.class == "Floor" then
-            local subfloor_product_class = lib.flib.deep_copy(product_class)
-            update_ingredient_satisfaction(line, subfloor_product_class)
-        elseif line.machine.fuel then
-            local fuel = line.machine.fuel
-            determine_satisfaction(fuel, fuel:get_name_with_temperature())
+    for line_object in floor:iterator(nil, floor:find_last(), "previous") do
+        for _, item in pairs(line_object.ingredients) do
+            local name = line_object.class == "Line" and line_object.recipe:get_name_with_temperature(item.proto)
+                    or item.proto.name
+            calculate_satisfation(item, name)
         end
 
-        for _, ingredient in pairs(line.ingredients) do
-            if ingredient.proto.type ~= "entity" or ingredient.proto.special then
-                local name = ingredient.proto.name
-                if line.class ~= "Floor" then name = line.recipe:get_name_with_temperature(ingredient) end
-                determine_satisfaction(ingredient, name)
-            end
+        if line_object.class == "Line" and line_object.machine.fuel then
+            local name = line_object.machine.fuel:get_name_with_temperature()
+            calculate_satisfation(line_object.machine.fuel, name)
         end
 
-        -- Products and byproducts just get added to the list as being produced
-        for _, item_category in pairs{"products", "byproducts"} do
-            for _, product in pairs(line[item_category]) do
-                structures.class.add(product_class, product)
-            end
-        end
+        if line_object.class == "Floor" then update_ingredient_satisfaction(line_object) end
     end
 end
 
@@ -328,7 +317,13 @@ function solver.update(player, factory)
 
         local factory_data = solver.generate_factory_data(player, factory)
 
-        if factory.matrix_solver_active then
+        if factory.solver == "sequential" then
+            sequential_engine.update_factory(factory_data)
+
+        elseif factory.solver == "simplex" then
+            simplex_engine.solve(factory_data)
+
+        else  -- "gaussian"
             local matrix_metadata = matrix_engine.get_matrix_solver_metadata(factory_data)
 
             if matrix_metadata.num_rows ~= 0 then  -- don't run calculations if the factory has no lines
@@ -354,7 +349,6 @@ function solver.update(player, factory)
                     linear_dependence_data = matrix_engine.get_linear_dependence_data(factory_data, matrix_metadata)
                 end
 
-                ---@diagnostic disable-next-line: undefined-field
                 if matrix_metadata.num_rows == matrix_metadata.num_cols
                         and #linear_dependence_data.linearly_dependent_recipes == 0 then
                     matrix_engine.run_matrix_solver(factory_data, false)
@@ -366,8 +360,6 @@ function solver.update(player, factory)
             else  -- reset top level items
                 set_blank_factory(player, factory)
             end
-        else
-            sequential_engine.update_factory(factory_data)
         end
     end
 end
@@ -375,7 +367,7 @@ end
 ---@param factory Factory
 function solver.determine_ingredient_satisfaction(factory)
     if not factory.valid then return end
-    update_ingredient_satisfaction(factory.top_floor, nil)
+    update_ingredient_satisfaction(factory.top_floor)
 end
 
 
@@ -385,6 +377,7 @@ end
 ---@field factory_id ObjectID
 ---@field top_floor FloorData
 ---@field matrix_free_items FPItemPrototype[]
+---@field simplex_basis table<ConstraintKey, VariableKey>
 
 --- Returns a table containing all the data needed to run the calculations for the given factory
 ---@param player LuaPlayer
@@ -392,11 +385,14 @@ end
 ---@return FactoryData
 function solver.generate_factory_data(player, factory)
     local calculate_emissions = lib.globals.preferences(player).calculate_emissions
+    local free_items = factory.matrix_free_items  ---@as FPItemPrototype[]
+
     local factory_data = {
         player_index = player.index,
         factory_id = factory.id,
         top_floor = generate_floor_data(player, factory, factory.top_floor, calculate_emissions),
-        matrix_free_items = factory.matrix_free_items  ---@as FPItemPrototype[]
+        matrix_free_items = free_items,
+        simplex_basis = factory.simplex_basis or {}
     }
 
     return factory_data
@@ -406,6 +402,7 @@ end
 ---@field player_index uint32
 ---@field factory_id ObjectID
 ---@field matrix_free_items FPItemPrototype[]?
+---@field simplex_basis table<ConstraintKey, VariableKey>?
 ---@field Product SolverClass
 ---@field Byproduct SolverClass
 ---@field Ingredient SolverClass
@@ -418,6 +415,7 @@ function solver.set_factory_result(result)
     if factory.parent then factory.parent.needs_refresh = true end
 
     factory.matrix_free_items = result.matrix_free_items or {}
+    factory.simplex_basis = result.simplex_basis or {}
 
     for product in factory:iterator() do
         local product_result_amount = result.Product[product.proto.type][product.proto.name] or 0
@@ -457,71 +455,20 @@ function solver.set_line_result(result)
         if line.machine.fuel ~= nil then line.machine.fuel.amount = result.fuel_amount end
 
         line.production_ratio = result.production_ratio
+
+        -- Workaround for recipes with 0 energy
+        if line.recipe.proto.energy <= MAGIC_NUMBERS.minimum_energy then line.machine.amount = 0 end
     end
 
     if line.production_ratio == 0 then  ---@cast line Line
-        local recipe_proto = line.recipe.proto  ---@as FPRecipePrototype
-        set_zeroed_items(line, "products", recipe_proto.products)
+        set_zeroed_items(line, "products", line.recipe.products)
         line.byproducts = {}
-        set_zeroed_items(line, "ingredients", recipe_proto.ingredients)
+        set_zeroed_items(line, "ingredients", line.recipe.ingredients)
     else
         update_object_items(line, "products", result.Product)
         update_object_items(line, "byproducts", result.Byproduct)
         update_object_items(line, "ingredients", result.Ingredient)
     end
-end
-
-
--- ** UTIL **
---- Calculates the product amount after applying productivity bonuses
----@param item FormattedProduct
----@param total_effects IntegerModuleEffects
----@return number
-function solver.util.determine_prodded_amount(item, total_effects)
-    if total_effects.productivity <= 0 then return item.amount end  -- no negative productivity
-
-    -- Return formula is a simplification of the following formula:
-    -- item.amount - item.proddable_amount + (item.proddable_amount *
-    --   (1 + (productivity / MAGIC_NUMBERS.effect_precision)))
-    return item.amount + (item.proddable_amount * (total_effects.productivity / MAGIC_NUMBERS.effect_precision))
-end
-
---- Determines the amount of energy needed for a machine and the emissions that produces
----@param machine_proto FPMachinePrototype
----@param recipe_proto FPRecipePrototype
----@param fuel_proto AnyFPFuelPrototype?
----@param machine_amount number
----@param energy_usage number
----@param total_effects IntegerModuleEffects
----@param pollutant_type string?
----@return number, number
-function solver.util.determine_power_and_emissions(machine_proto, recipe_proto,
-        fuel_proto, machine_amount, energy_usage, total_effects, pollutant_type)
-    local consumption_multiplier = 1 + (total_effects.consumption / MAGIC_NUMBERS.effect_precision)
-    local power = machine_amount * (energy_usage * 60) * consumption_multiplier
-    local drain = math.ceil(machine_amount - MAGIC_NUMBERS.margin_of_error) * (machine_proto.energy_drain * 60)
-    local total_power = power + drain
-
-    if pollutant_type == nil then return total_power, 0 end
-
-    local fuel_multiplier = (fuel_proto ~= nil) and fuel_proto.emissions_multiplier or 1
-    local pollution_multiplier = 1 + (total_effects.pollution / MAGIC_NUMBERS.effect_precision)
-    local total_multiplier = fuel_multiplier * pollution_multiplier * recipe_proto.emissions_multiplier
-
-    local emissions_per_joule = power * (machine_proto.emissions_per_joule[pollutant_type] or 0)
-    local emissions_per_second = machine_amount * (machine_proto.emissions_per_second[pollutant_type] or 0)
-    local total_emissions = (emissions_per_joule + emissions_per_second) * total_multiplier * 60
-
-    return total_power, total_emissions
-end
-
---- Determines the amount of fuel needed in the given context
----@param power number
----@param burner MachineBurner
----@param fuel_value float
----@return number
-function solver.util.determine_fuel_amount(power, burner, fuel_value)
-    return (power / burner.effectivity) / fuel_value
 end
 
 

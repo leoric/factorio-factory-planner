@@ -141,7 +141,7 @@ end
 local function update_dialog_submit_button(modal_data)
     local beacon_amount = modal_data.object.amount
 
-    local message = nil
+    local message  ---@type LocalisedString
     if not beacon_amount or beacon_amount == 0 then
         message = {"fp.beacon_issue_set_amount"}
     elseif modal_data.module_set.module_count == 0 then
@@ -226,7 +226,7 @@ local function open_beacon_dialog(player, modal_data)
     modal_data.line = line
 
     if line.beacon ~= nil then
-        modal_data.beacon_backup = line.beacon:clone()
+        modal_data.beacon_backup = line.beacon:clone(player)
         modal_data.object = line.beacon
     else
         local default_beacon = defaults.get(player, "beacons")

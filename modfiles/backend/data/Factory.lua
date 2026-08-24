@@ -9,11 +9,12 @@ local TLProduct = require("backend.data.TLProduct")
 ---@field previous Factory?
 ---@field archived boolean
 ---@field name string
----@field matrix_solver_active boolean
+---@field solver SolverName
 ---@field matrix_free_items (FPItemPrototype | FPPackedPrototype)[]
+---@field simplex_basis table<ConstraintKey, VariableKey>?
 ---@field blueprints_inventory LuaInventory
 ---@field notes string
----@field productivity_boni table<string, EffectValue>
+---@field productivity_boni table<string, IntegerEffectValue>
 ---@field first TLProduct?
 ---@field top_floor Floor
 ---@field linearly_dependant boolean?
@@ -25,17 +26,18 @@ Factory.__index = Factory
 script.register_metatable("Factory", Factory)
 
 ---@param name string?
----@param matrix_solver_active boolean
+---@param solver_name SolverName
 ---@return Factory
-local function init(name, matrix_solver_active)
+local function init(name, solver_name)
     local object = Object.init({
         archived = false,
         --owner = nil,
         --shared = false,
 
         name = name,
-        matrix_solver_active = matrix_solver_active,
+        solver = solver_name,
         matrix_free_items = {},
+        simplex_basis = nil,
         blueprints_inventory = game.create_inventory(MAGIC_NUMBERS.blueprint_limit),
         notes = "",
         productivity_boni = {},
@@ -76,6 +78,7 @@ end
 ---@param product TLProduct
 ---@param new_product TLProduct
 function Factory:replace(product, new_product)
+    product.parent = nil
     new_product.parent = self
     self:_replace(product, new_product)
 end
@@ -166,20 +169,11 @@ end
 
 ---@param force LuaForce
 ---@param recipe_name string
----@return EffectValue productivity_bonus
+---@return IntegerEffectValue productivity_bonus
 function Factory:get_productivity_bonus(force, recipe_name)
     local custom_bonus = self.productivity_boni[recipe_name]
     if custom_bonus then return custom_bonus
     else return lib.get_recipe_productivity(force, recipe_name) end
-end
-
-
--- Only used when switching between belts and lanes
----@param new_defined_by ProductDefinedBy
-function Factory:update_product_definitions(new_defined_by)
-    for product in self:iterator() do
-        product:change_definition(new_defined_by)
-    end
 end
 
 
@@ -205,11 +199,11 @@ end
 ---@class PackedFactory: PackedObject
 ---@field class "Factory"
 ---@field name string
----@field matrix_solver_active boolean
+---@field solver SolverName
 ---@field matrix_free_items FPPackedPrototype[]
 ---@field blueprint_strings table<integer, string> sparse
 ---@field notes string
----@field productivity_boni table<string, EffectValue>
+---@field productivity_boni table<string, IntegerEffectValue>
 ---@field products PackedProduct[]
 ---@field top_floor PackedFloor
 
@@ -218,7 +212,7 @@ end
 function Factory:pack(full)
     local blueprint_strings = {}
     for index = 1, #self.blueprints_inventory do
-        local item = self.blueprints_inventory[index]
+        local item = self.blueprints_inventory[index]  ---@as LuaItemStack
         if item.valid_for_read then
             blueprint_strings[index] = item.export_stack()
         end
@@ -227,7 +221,7 @@ function Factory:pack(full)
     return {
         class = self.class,
         name = self.name,
-        matrix_solver_active = self.matrix_solver_active,
+        solver = self.solver,
         matrix_free_items = (self.matrix_free_items) and
             prototyper.util.simplify_prototypes(self.matrix_free_items, "type") or nil,
         blueprint_strings = blueprint_strings,
@@ -241,7 +235,7 @@ end
 ---@param packed_self PackedFactory
 ---@return Factory factory
 local function unpack(packed_self)
-    local unpacked_self = init(packed_self.name, packed_self.matrix_solver_active)
+    local unpacked_self = init(packed_self.name, packed_self.solver)
 
     -- Matrix free items will be automatically unpacked by the validation process
     ---@diagnostic disable-next-line: assign-type-mismatch
@@ -263,21 +257,23 @@ local function unpack(packed_self)
     return unpacked_self
 end
 
+---@param player LuaPlayer
 ---@return Factory clone
-function Factory:clone()
+function Factory:clone(player)
     local clone = unpack(self:pack(false))
-    clone:validate()
+    clone:validate(player)
     return clone
 end
 
 
+---@param player LuaPlayer
 ---@return boolean valid
-function Factory:validate()
+function Factory:validate(player)
     local previous_validity = self.valid
     self.valid = true
 
-    self.valid = self:_validate() and self.valid
-    self.valid = self.top_floor:validate() and self.valid
+    self.valid = self:_validate(player) and self.valid
+    self.valid = self.top_floor:validate(player) and self.valid
 
     local matrix_free_items, valid = prototyper.util.validate_prototype_objects(self.matrix_free_items, "type")
     self.matrix_free_items = matrix_free_items

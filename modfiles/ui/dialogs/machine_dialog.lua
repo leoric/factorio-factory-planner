@@ -124,8 +124,7 @@ local function refresh_fuel_frame(player)
 
     if not burns_fuel then return end  ---@cast machine.fuel -nil
 
-    local burner = machine.proto.burner
-    local elem_type = (burner and burner.categories["fluid-fuel"]) and "fluid" or "item"
+    local elem_type = machine.fuel.proto.elem_type
 
     modal_elements.fuel_button_flow.add{type="choose-elem-button", elem_type=elem_type,
         [elem_type]=machine.fuel.proto.name, elem_filters=machine:compile_fuel_filter(),
@@ -296,8 +295,8 @@ local function open_machine_dialog(player, modal_data)
     modal_data.line = modal_data.object.parent
 
     modal_data.module_set = modal_data.object.module_set
-    modal_data.machine_backup = modal_data.object:clone()
-    modal_data.beacon_backup = modal_data.line.beacon and modal_data.line.beacon:clone()
+    modal_data.machine_backup = modal_data.object:clone(player)
+    modal_data.beacon_backup = modal_data.line.beacon and modal_data.line.beacon:clone(player)
 
     local content_frame = modal_data.modal_elements.content_frame
 
@@ -308,8 +307,10 @@ local function open_machine_dialog(player, modal_data)
 
     -- Limit
     local factory = lib.context.get(player, "Factory")  ---@as Factory
-    -- Unavailable with matrix solver or special recipes
-    local limit_enabled = (not factory.matrix_solver_active and modal_data.line.recipe.proto.energy > 0)
+    local floor = modal_data.line.parent
+    -- Unavailable with the gaussian solver or special recipes
+    local limit_enabled = modal_data.line.recipe.proto.energy > 0 and (factory.solver == "sequential" or
+            factory.solver == "simplex" and (floor.level == 1 or floor.level == 2 and floor.first == modal_data.line))
     add_limit_frame(content_frame, player, limit_enabled)
 
     -- Modules

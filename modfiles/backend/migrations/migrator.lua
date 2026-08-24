@@ -38,6 +38,9 @@ local migration_masterlist = {
     [26] = {version="2.1.2", migration=require("backend.migrations.migration_2_1_2")},
     [27] = {version="2.1.4", migration=require("backend.migrations.migration_2_1_4")},
     [28] = {version="2.1.6", migration=require("backend.migrations.migration_2_1_6")},
+    [29] = {version="2.1.7", migration=require("backend.migrations.migration_2_1_7")},
+    [30] = {version="2.1.10", migration=require("backend.migrations.migration_2_1_10")},
+    [31] = {version="2.1.11", migration=require("backend.migrations.migration_2_1_11")},
 }
 
 

@@ -2,11 +2,86 @@
 Version: 0.00.00
 Date: 00. 00. 0000
   Features:
-    -
   Changes:
-    -
+  Bugfixes:
+
+---------------------------------------------------------------------------------------------------
+Version: 2.1.12
+Date: 22. 08. 2026
+  Changes:
+    - Changed factory reordering to a pick-up-and-move model (#816)
+    - Pasting a line onto another line now puts it onto its subfloor if compatible (#831) (Thanks vapopescu!)
+    - Improved Simplex solver to find a solution in more situations (#828) (Thanks vapopescu!)
+  Bugfixes:
+    - Fixed that the simplex solver would not satisfy demand if an intermediate product is also a factory product (#834) (Thanks vapopescu!)
+    - Fixed that the simplex solver would not fulfill fluid fuel demand (#817) (Thanks vapopescu!)
+    - Fixed an issue with boiler recipes for complex modded machines (#819) (Thanks vapopescu!)
+    - Fixed an issue when pasting over a fluid ingredient that doesn't have a temperature set (#820) (Thanks vapopescu!)
+    - Fixed a crash when using machine limits with the Simplex solver (#827) (Thanks vapopescu!)
+    - Fixed a few GUI issues with the compact dialog (#823)
+    - Fixed that boiler recipes wouldn't calculate machine amounts
+
+---------------------------------------------------------------------------------------------------
+Version: 2.1.11
+Date: 08. 08. 2026
+  Features:
+    - Added a simplex-based solver. It can solve factories containing loops without any configuration, but with the downside of sometimes coming to an undesirable solution. That makes it sit between the existing sequential and 'matrix' solvers, with advantages from both. The latter still exists and works in the same way as before, but is now referred to as the 'Gaussian' solver. Thanks to vapopescu for undertaking this huge project! (#778)
+    - Implemented backwards and forwards buttons for the main interface (#69)
+  Changes:
+    - Inactive recipes now clearly indicate the reason for not being active
+    - Planting recipes are now restricted to locations that actually allow them (#811) (Thanks vapopescu!)
+    - Improved the performance of the Gaussian (matrix) solver (#812) (Thanks vapopescu!)
+  Bugfixes:
+    - Fixed rocket science plans not showing up correctly with Space Exploration (#640)
+    - Fixed a crash when numbers in the GUI got very large (#809)
+    - Fixed some migration-related crashes (#789)
+
+---------------------------------------------------------------------------------------------------
+Version: 2.1.10
+Date: 04. 08. 2026
+  Features:
+    - Added support for recipes that consume byproducts to the traditional solver, including the ability to prioritize their ingredients to steer throughput (#86)
+    - Added support for mods disabling recipes dynamically at runtime
+  Changes:
+    - Bumped the required Factorio version to 2.1.12
+  Bugfixes:
+    - Fixed recipes using fluids with temperature not balancing products and ingredients against each other, causing diverse problems (#649)
+    - Fixed that migrations used overly permissive logic to determine whether a recipe is still valid (#43)
+    - Fixed that ingredient satisfaction calculations were not always correct for the matrix solver (#497) (Thanks vapopescu!)
+    - Fixed internal design problem causing issues with certain modded fluids with temperature (#620)
+    - Fixed that the 'Open in Factoriopedia' action in the compact dialog used Alt+Right instead of Alt+Left for some reason
+    - Fixed that machine fuels did not use up available byproducts with the traditional solver
+    - Fixed a few edge cases with boiler recipes
+
+---------------------------------------------------------------------------------------------------
+Version: 2.1.9
+Date: 01. 08. 2026
+  Bugfixes:
+    - Fixed a crash when clicking an item in the compact dialog with an empty cursor (#803)
+    - Fixed that the recipe productivity cap was set 1000 too low (#804)
+
+---------------------------------------------------------------------------------------------------
+Version: 2.1.8
+Date: 31. 07. 2026
+  Bugfixes:
+    - Fixed a crash on startup in certain modded configurations (#802)
+
+---------------------------------------------------------------------------------------------------
+Version: 2.1.7
+Date: 31. 07. 2026
+  Features:
+    - Added support for machines that generate electricity (#81)
+    - Added support for machine fuel that takes its energy from the fluid's heat instead of burning it (#641)
+    - Implemented machine counts, power and emission solving for agricultural towers (#633)
+    - Added support for stacking in belt throughput calculations (#341)
+  Changes:
+    - Machine drain is now based on the exact machine count instead of the whole machines that'd be built, a change which was required for technical reasons
+    - Mining and offshore pumping recipes are now restricted to locations that actually provide them (#787) (Thanks vapopescu!)
   Bugfixes:
     - Fixed agriculture tower recipes not being usable with the Condensing Agricultural Tower mod (#727)
+    - Fixed an issue with modules not being offered when they don't have a valid recipe (#797)
+    - Fixed that ingredient satisfaction was not always being calculated (#795) (Thanks vapopescu!)
+    - Fixed that machines with an energy source effectivity below 1 reported too few emissions
 
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.7
