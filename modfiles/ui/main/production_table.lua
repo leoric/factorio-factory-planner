@@ -7,14 +7,19 @@
 ---@field player LuaPlayer
 ---@field tooltips table
 ---@field district District
+---@field held_line LineObject?
+---@field passed_held boolean
 
 ---@param player LuaPlayer
 ---@param factory Factory
 ---@return ProductionTableMetadata
 local function generate_metadata(player, factory)
     local preferences = lib.globals.preferences(player)
-    local tooltips = lib.globals.ui_state(player).tooltips
+    local ui_state = lib.globals.ui_state(player)
+    local tooltips = ui_state.tooltips
     tooltips.production_table = {}
+
+    local held_line = lib.gui.held_object(player, "production_table")  ---@as LineObject?
 
     local metadata = {
         archive_open = factory.archived,
@@ -23,7 +28,9 @@ local function generate_metadata(player, factory)
         fold_out_subfloors = preferences.fold_out_subfloors,
         player = player,
         tooltips = tooltips.production_table,
-        district = factory.parent
+        district = factory.parent,
+        held_line = held_line,
+        passed_held = false
     }
     return metadata
 end
@@ -42,42 +49,45 @@ local builders = {}
 ---@param parent_flow LuaGuiElement
 ---@param metadata ProductionTableMetadata
 function builders.move(line, parent_flow, metadata)
-    ---@param flow LuaGuiElement
-    ---@param direction "previous" | "next"
-    ---@param first_subfloor_line boolean
-    local function create_move_button(flow, direction, first_subfloor_line)
-        local enabled = not (first_subfloor_line or metadata.archive_open)
-        if direction == "next" and line.next == nil then enabled = false
-        elseif direction == "previous" then
-            if line.previous == nil then enabled = false
-            elseif line.parent.level > 1 and line.previous == line.parent.first then enabled = false end
-        end
+    local held_line = metadata.held_line
+    if line == held_line then metadata.passed_held = true end
+    local button_width = 18
+    -- The line defining a subfloor can't be moved itself, and the spot below it
+    -- is covered by the following line's place-above button
+    local first_subfloor_line = (line.parent.level > 1 and line.previous == nil)
+    -- Only a line held on this very floor can be placed relative to this one
+    local placeable = (held_line ~= nil and held_line.parent == line.parent
+        and held_line ~= line and not first_subfloor_line)
 
-        local endpoint = (direction == "next") and {"fp.bottom"} or {"fp.top"}
-        local up_down = (direction == "next") and "down" or "up"
-        local move_tooltip = (enabled) and {"", {"fp.move_object", {"fp.pl_recipe", 1}, {"fp." .. up_down}},
-            {"fp.move_object_instructions", endpoint}} or ""
+    parent_flow.style.vertical_align = "center"
+    local button  ---@type LuaGuiElement
 
-        ---@class MoveLineTags
+    if placeable then
+        -- Buttons above the held line place it above their row, ones below place below
+        local passed_held = metadata.passed_held
+        ---@class PlaceLineTags
         ---@field direction "previous" | "next"
         ---@field line_id ObjectID
-        ---@field context "production_table"
-        local tags = {mod="fp", on_gui_click="move_line", direction=direction, line_id=line.id,
-            on_gui_hover="set_tooltip", context="production_table"}
-        local button = flow.add{type="sprite-button", tags=tags, style="fp_sprite-button_move", enabled=enabled,
-            sprite="fp_arrow_" .. up_down, mouse_button_filter={"left"}, raise_hover_events=true}
-        button.style.size = {18, 14}
+        local tags = {mod="fp", on_gui_click="place_line",
+            direction=(passed_held) and "next" or "previous", line_id=line.id}
+        button = parent_flow.add{type="sprite-button", tags=tags, style="fp_sprite-button_move",
+            tooltip={"fp.place_object_" .. ((passed_held) and "below" or "above"), {"fp.pl_recipe", 1}},
+            sprite=(passed_held) and "fp_arrow_down" or "fp_arrow_up",
+            mouse_button_filter={"left"}}
+        button.style.size = {button_width, button_width}  -- square, to set it apart
+        button.style.padding = 1
+    else
+        ---@class PickUpLineTags
+        ---@field line_id ObjectID
+        local tags = {mod="fp", on_gui_click="pick_up_line", line_id=line.id}
+        local enabled = not (first_subfloor_line or metadata.archive_open)
+        local tooltip = (enabled) and {"fp.pick_up_object", {"fp.pl_recipe", 1}} or nil
+        button = parent_flow.add{type="sprite-button", tags=tags, style="fp_sprite-button_move",
+            tooltip=tooltip, enabled=enabled, toggled=(held_line == line), sprite="fp_pick_up",
+            mouse_button_filter={"left"}}
+        button.style.size = {button_width, 22}
         button.style.padding = -1
-        metadata.tooltips[button.index] = move_tooltip
     end
-
-    local move_flow = parent_flow.add{type="flow", direction="vertical"}
-    move_flow.style.vertical_spacing = 0
-    move_flow.style.top_padding = 2
-
-    local first_subfloor_line = (line.parent.level > 1 and line.previous == nil)
-    create_move_button(move_flow, "previous", first_subfloor_line)
-    create_move_button(move_flow, "next", first_subfloor_line)
 end
 
 ---@param line LineObject
@@ -676,6 +686,9 @@ local function refresh_production_table(player)
     table_production.style.horizontal_spacing = 12
     table_production.style.padding = {6, 0, 0, 12}
 
+    -- Generates some data that is relevant to several different builders
+    local metadata = generate_metadata(player, factory)
+
     -- Column headers
     for index, column_data in ipairs(production_columns) do
         local caption = (column_data.tooltip) and {"", column_data.caption, "[img=info]"} or column_data.caption
@@ -687,9 +700,6 @@ local function refresh_production_table(player)
 
     -- Add pusher to make sure the table takes all available space
     table_production.add{type="empty-widget", style="fflib_horizontal_pusher"}
-
-    -- Generates some data that is relevant to several different builders
-    local metadata = generate_metadata(player, factory)
 
     -- Production lines
     ---@param render_floor Floor

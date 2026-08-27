@@ -156,7 +156,9 @@ end
 ---@param player LuaPlayer
 ---@param district District
 ---@param location_items LocalisedString[]
-local function build_district_frame(player, district, location_items)
+---@param held_district District?
+---@param passed_held boolean
+local function build_district_frame(player, district, location_items, held_district, passed_held)
     district:refresh()  -- refreshes its data if necessary
 
     local elements = lib.globals.main_elements(player).districts_box
@@ -166,30 +168,36 @@ local function build_district_frame(player, district, location_items)
     local subheader = window_frame.add{type="frame", direction="horizontal", style="subheader_frame"}
     subheader.style.top_padding = 6
 
-    -- Interaction buttons
-    ---@param flow LuaGuiElement
-    ---@param direction "previous" | "next"
-    local function create_move_button(flow, direction)
-        local enabled = (direction == "next" and district.next ~= nil) or
-            (direction == "previous" and district.previous ~= nil)
-        local up_down = (direction == "next") and "down" or "up"
-        local tooltip = {"", {"fp.move_object", {"fp.pl_district", 1}, {"fp." .. up_down}}}
+    -- Interaction button
+    local move_button  ---@type LuaGuiElement
 
-        ---@class MoveDistrictTags
+    if held_district ~= nil and held_district ~= district then
+        -- Buttons above the held district place it above their frame, ones below place below
+        ---@class PlaceDistrictTags
         ---@field direction "previous" | "next"
         ---@field district_id ObjectID
-        local tags = {mod="fp", on_gui_click="move_district", direction=direction, district_id=district.id}
-        local move_button = flow.add{type="sprite-button", tags=tags, enabled=enabled, sprite="fp_arrow_" .. up_down,
-            style="fp_sprite-button_move", tooltip=tooltip, mouse_button_filter={"left"}}
-        move_button.style.size = {18, 14}
+        local tags = {mod="fp", on_gui_click="place_district",
+            direction=(passed_held) and "next" or "previous", district_id=district.id}
+        move_button = subheader.add{type="sprite-button", tags=tags,
+            tooltip={"fp.place_object_" .. ((passed_held) and "below" or "above"), {"fp.pl_district", 1}},
+            sprite=(passed_held) and "fp_arrow_down" or "fp_arrow_up",
+            mouse_button_filter={"left"}, style="fp_sprite-button_move"}
+        move_button.style.padding = 1
+    else
+        local movable = (district.parent:count() > 1)
+
+        ---@class PickUpDistrictTags
+        ---@field district_id ObjectID
+        local tags = {mod="fp", on_gui_click="pick_up_district", district_id=district.id}
+        move_button = subheader.add{type="sprite-button", tags=tags, enabled=movable,
+            tooltip=(movable) and {"fp.pick_up_object", {"fp.pl_district", 1}} or nil,
+            toggled=(held_district == district), sprite="fp_pick_up",
+            mouse_button_filter={"left"}, style="fp_sprite-button_move"}
         move_button.style.padding = -1
     end
 
-    local move_flow = subheader.add{type="flow", direction="vertical"}
-    move_flow.style.vertical_spacing = 0
-    move_flow.style.left_margin = 2
-    create_move_button(move_flow, "previous")
-    create_move_button(move_flow, "next")
+    move_button.style.size = {20, 28}
+    move_button.style.left_margin = 2
 
     local selected = lib.context.get(player, "District")--[[@as District]].id == district.id
     local selection_caption = (selected) and {"fp.u_selected"} or {"fp.u_select"}
@@ -296,9 +304,13 @@ local function refresh_districts_box(player)
         table.insert(location_items, {"", "[img=" .. proto.sprite .. "] ", proto.localised_name})
     end
 
+    local held_district = lib.gui.held_object(player, "districts_box")  ---@as District?
+    local passed_held = false
+
     lib.globals.ui_state(player).tooltips.districts_box = {}
     for district in player_table.realm:iterator() do
-        build_district_frame(player, district, location_items)
+        if district == held_district then passed_held = true end
+        build_district_frame(player, district, location_items, held_district, passed_held)
     end
 end
 
@@ -324,15 +336,27 @@ local listeners = {}  ---@type ListenerDefinitions
 listeners.gui = {
     on_gui_click = {
         {
-            name = "move_district",
+            name = "place_district",
             timeout = 10,
-            handler = function(player, tags, event)
-                ---@cast tags MoveDistrictTags
-                ---@cast event EventData.on_gui_click
-                local district = OBJECT_INDEX[tags.district_id]  ---@as District
-                local spots_to_shift = (event.control) and 5 or ((not event.shift) and 1 or nil)
-                district.parent:shift(district, tags.direction, spots_to_shift)
+            handler = function(player, tags, _)
+                ---@cast tags PlaceDistrictTags
+                local ui_state = lib.globals.ui_state(player)
+                local held_district = OBJECT_INDEX[ui_state.held_object_id]  ---@as District
+                local relative_district = OBJECT_INDEX[tags.district_id]  ---@as District
 
+                relative_district.parent:move(held_district, relative_district, tags.direction)
+                ui_state.held_object_id = nil  -- consume the held object
+
+                lib.gui.run_refresh(player, "districts_box")
+            end
+        },
+        {
+            name = "pick_up_district",
+            handler = function(player, tags, _)
+                ---@cast tags PickUpDistrictTags
+                local ui_state = lib.globals.ui_state(player)
+                ui_state.held_object_id = (tags.district_id ~= ui_state.held_object_id)
+                    and tags.district_id or nil
                 lib.gui.run_refresh(player, "districts_box")
             end
         },
