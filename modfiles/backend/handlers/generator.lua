@@ -195,17 +195,13 @@ function generator.recipes.generate()
             if first_generator == nil or proto.name < first_generator then first_generator = proto.name end
         end
 
-        -- Recipes fixed to machines are duplicated with a special category
+        -- Recipes fixed to machines are given a special category
         if proto.crafting_categories and proto.energy_usage and proto.fixed_recipe then
             local recipe = recipes[proto.fixed_recipe.name]
             if recipe ~= nil then
-                local category = proto.name .. "-using-" .. recipe.name
-                local recipe_copy = lib.flib.deep_copy(recipe)
-                recipe_copy.name = recipe.name .. "-for-" .. proto.name
-                recipe_copy.categories = {[category] = true}
-                recipe_copy.factoriopedia_id = {type="recipe", name=recipe.name}
-                recipe_copy.custom = true
-                insert_prototype(recipes, recipe_copy, nil)
+                local category = "impostor-fixed-" .. recipe.name
+                recipe.categories[category] = true
+                recipe.enabled_from_the_start = true
             end
         end
 
@@ -631,6 +627,15 @@ function generator.items.generate()
     local fluid_has_temperature = {}
     -- Extract items from recipes and note whether they are ever used as a product
     for _, recipe_proto in pairs(recipe_prototypes) do
+        local ingredient_amounts = {}  ---@type table<string, number>
+        for _, ingredient in pairs(recipe_proto.ingredients) do
+            -- Recipe picker needs to deal with fluids, as their temperature needs configuration
+            if ingredient.type == "item" then
+                local amount = ingredient_amounts[ingredient.name] or 0
+                ingredient_amounts[ingredient.name] = amount + ingredient.amount
+            end
+        end
+
         for _, item_category in pairs({"products", "ingredients"}) do
             for _, item_data in pairs(recipe_proto[item_category]) do
                 local type_data = relevant_items[item_data.type]
@@ -643,7 +648,9 @@ function generator.items.generate()
                     }
                 end
 
-                if item_category == "products" then
+                -- Make sure the recipe actually net-produces the item
+                local ingredient_amount = ingredient_amounts[item_data.name] or 0
+                if item_category == "products" and item_data.amount > ingredient_amount then
                     type_data[item_data.name].ingredient_only = false
                 end
 
@@ -1012,7 +1019,7 @@ function generator.machines.generate()
 
             if proto.fixed_recipe then  -- fixed recipe machines get their own category
                 if recipe_prototypes[proto.fixed_recipe.name] ~= nil then
-                    local category = proto.name .. "-using-" .. proto.fixed_recipe.name
+                    local category = "impostor-fixed-" .. proto.fixed_recipe.name
                     local machine = generate_category_entry(category, proto, "crafter")
                     if machine then insert_machine(machine) end
                 end
