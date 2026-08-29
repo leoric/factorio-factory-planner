@@ -3,6 +3,14 @@ Version: 0.00.00
 Date: 00. 00. 0000
   Features:
   Changes:
+  Bugfixes:
+
+---------------------------------------------------------------------------------------------------
+Version: 2.1.13
+Date: 28. 08. 2026
+  Features:
+    - Added full support for Pyanodons TURDs, meaning automated recipe/machine substitutions and applied machine effects. Requires Pyanodons Alien Life version 3.1.3 or later. (#610)
+  Changes:
     - Changed recipe and district reordering to pick-up-and-move, same as factories
     - Simplified pick-up-and-move behavior to only offer 'place below' buttons
     - Adjusted the factory list UI, moving search to be toggled by a dedicated button
@@ -12,7 +20,9 @@ Date: 00. 00. 0000
     - Fixed that the simplex solver ignored machine limits (#846) (Thanks vapopescu!)
     - Fixed recipes tied to specific machines not sharing their internal categories (#854) (Thanks vapopescu!)
     - Fixed that some items couldn't be pasted as factory products (Thanks vapopescu!)
+    - Fixed special products not being solved for with the Simplex solver (#856) (Thanks vapopescu!)
     - Fixed a large amount of recipe groups taking up all the space in the item picker (#851)
+    - Fixed rocket silo recipes sometimes showing incompatible silos as viable machines
     - Fixed showing products whose only available recipe is self-recycling
     - Fixed beacons requiring no power still consumed electricity
 
