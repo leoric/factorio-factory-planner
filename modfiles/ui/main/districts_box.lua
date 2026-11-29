@@ -1,4 +1,4 @@
-local TLProduct = require("backend.data.TLProduct")
+local FactoryItem = require("backend.data.FactoryItem")
 local SimpleItem = require("backend.data.SimpleItem")
 
 -- ** LOCAL UTIL **
@@ -15,7 +15,7 @@ local function save_district_name(player, tags, _)
     district_elements.edit_flow.visible = false
     district_elements.name_flow.visible = true
 
-    lib.gui.run_refresh(player, "district_info")
+    lib.gui.run_refresh(player, "district_list")
 end
 
 ---@param player LuaPlayer
@@ -27,8 +27,8 @@ local function change_district_location(player, tags, event)
     district.location_proto = prototyper.util.find("locations", location_proto_id, nil)  ---@as FPLocationPrototype
 
     for factory in district:iterator() do
-        factory.top_floor:reset_surface_compatibility()
-        solver.update(player, factory)
+        factory.top_floor:reset_location()
+        solver.update(player, factory, true)
     end
     lib.gui.run_refresh(player, "all")
 end
@@ -39,17 +39,13 @@ end
 local function handle_item_button_click(player, tags, action)
     local item = OBJECT_INDEX[tags.item_id]  ---@as DistrictItem
 
-    if action == "create_factory" then  -- only on net ingredients
-        if item.proto.ingredient_only then
-            lib.cursor.create_flying_text(player, {"fp.item_has_no_recipes"})
-            return
-        end
-
+    if action == "create_producing_factory" or action == "create_consuming_factory" then
         local factory = factory_list.add_factory(player, nil, item.proto)
-        local top_level_item = TLProduct.init(item.proto)
-        top_level_item.required_amount = item.abs_diff
+        local category = (item.overall == "production") and "ingredient" or "product"
+        local top_level_item = FactoryItem.init(item.proto, category)
+        top_level_item.definition = {type="amount", amount=item.abs_diff}
         factory:insert(top_level_item)
-        solver.update(player, factory)
+        solver.update(player, factory, true)
 
         main_dialog.toggle_districts_view(player, true)
         lib.gui.run_refresh(player, "all")
@@ -58,12 +54,14 @@ local function handle_item_button_click(player, tags, action)
         local copyable_item = SimpleItem.init(nil, item.proto, item.abs_diff)
         lib.clipboard.copy(player, copyable_item)
 
-    elseif action == "put_into_cursor" then
-        lib.cursor.handle_item_click(player, item.proto, item.abs_diff)
+    elseif action == "pipette" then
+        lib.cursor.pipette_item(player, item.proto)
+
+    elseif action == "put_into_combinator" then
+        lib.cursor.put_into_combinator(player, item.proto, item.abs_diff)
 
     elseif action == "factoriopedia" then
-        local name = (item.proto.temperature) and item.proto.base_name or item.proto.name
-        player.open_factoriopedia_gui(prototypes[item.proto.type][name])
+        player.open_factoriopedia_gui(lib.get_factoriopedia_proto(item.proto))
     end
 end
 
@@ -72,11 +70,14 @@ end
 ---@param parent LuaGuiElement
 ---@param district District
 local function build_items_flow(player, parent, district)
+    local padding, spacing = 12, 4
     local items_flow = parent.add{type="flow", direction="horizontal"}
-    items_flow.style.padding = {6, 12, 12, 12}
+    items_flow.style.padding = {6, padding, 12, padding}
+    items_flow.style.horizontal_spacing = spacing
 
-    local preferences = lib.globals.preferences(player)
-    local column_count = (preferences.products_per_row * 4) / 2
+    -- Fit two grids alongside the four pushers, accounting for padding and all five gaps
+    local available_width = main_dialog.get_content_width(player) - (2 * padding) - (5 * spacing)
+    local column_count = math.max(1, math.floor(available_width / (2 * MAGIC_NUMBERS.item_button_size)))
 
     ---@param category "product" | "ingredient
     ---@return LuaGuiElement
@@ -109,30 +110,32 @@ local function build_items_flow(player, parent, district)
         local relevant_table = (item.overall == "production") and prod_table or ingr_table
         local total_amount = item[item.overall].amount
 
+        local special = (item.proto.type == "entity" and item.proto.special)
+        local flags = {
+            consume = (item.overall == "production"),
+            special = special,
+            cursor = (item.proto.type ~= "entity"),
+            can_produce = lib.availability.has_productive_recipe(item.proto, "produce"),
+            can_consume = lib.availability.has_productive_recipe(item.proto, "consume"),
+            factoriopedia = (lib.get_factoriopedia_proto(item.proto) ~= nil)
+        }
         ---@class HandleItemButtonClickTags
         ---@field item_id ObjectID
         ---@field context "districts_box"
-        local tags = {mod="fp", item_id=item.id, on_gui_hover="set_tooltip", context="districts_box"}
-        local action_line = nil
-        local diff_number, amount_tooltip = nil, nil
+        ---@field flags GUIActionFlags
+        local tags = {mod="fp", item_id=item.id, on_gui_click="act_on_district_item",
+            on_gui_hover="set_tooltip", context="districts_box", flags=flags}
+
+        local diff_number, amount_tooltip, secondary_number
         local total_tooltip = nil
 
-        if item.proto.type == "entity" and item.proto.special then
-            if item.overall == "consumption" then
-                tags.on_gui_click = "act_on_district_special_ingredient"
-                action_line = {"", "\n", MODIFIER_ACTIONS["act_on_district_special_ingredient"].tooltip}
-            end
-
-            diff_number = lib.format.button_number(item.abs_diff)
-            amount_tooltip = lib.format.special_tooltip(item.proto.name, item.abs_diff)
-            total_tooltip = lib.format.special_tooltip(item.proto.name, total_amount)
+        if flags.special then
+            diff_number, amount_tooltip = lib.format.special_amount(item.proto.name, item.abs_diff)
+            _, total_tooltip = lib.format.special_amount(item.proto.name, total_amount)
         else
-            local action = (item.overall == "production") and "act_on_district_product" or "act_on_district_ingredient"
-            tags.on_gui_click = action
-            action_line = {"", "\n", MODIFIER_ACTIONS[action].tooltip}
-
-            diff_number, amount_tooltip = item_views.process_item(player, item.proto, item.abs_diff, nil)
-            _, total_tooltip = item_views.process_item(player, item.proto, total_amount, nil)
+            diff_number, amount_tooltip, secondary_number = item_views.process_item(player, item.proto,
+                item.abs_diff, nil, ", ")
+            _, total_tooltip = item_views.process_item(player, item.proto, total_amount, nil, ", ")
         end
 
         local colors = color_map[item.overall]
@@ -141,10 +144,11 @@ local function build_items_flow(player, parent, district)
         local title_line = {"fp.tt_title", item.proto.localised_name}
         local diff_line = {"fp.item_amount_" .. item.overall, amount_tooltip}
         local total_line = {"fp.item_amount_total", total_tooltip}
-        local tooltip = {"", title_line, diff_line, total_line, action_line}
+        local tooltip = {"", title_line, diff_line, total_line}
 
-        local button = relevant_table.add{type="sprite-button", number=diff_number, style=style,
-            sprite=item.proto.sprite, tags=tags, raise_hover_events=true, mouse_button_filter={"left-and-right"}}
+        local button = relevant_table.add{type="sprite-button", number=diff_number, secondary_number=secondary_number,
+            style=style, sprite=item.proto.sprite, tags=tags, raise_hover_events=true,
+            mouse_button_filter={"left-and-right"}}
         tooltips.districts_box[button.index] = tooltip
     end
 
@@ -199,11 +203,8 @@ local function build_district_frame(player, district, location_items, held_distr
     move_button.style.size = {20, 28}
     move_button.style.left_margin = 2
 
-    local selected = lib.context.get(player, "District")--[[@as District]].id == district.id
+    local selected = lib.context.get(player, "District") == district
     local selection_caption = (selected) and {"fp.u_selected"} or {"fp.u_select"}
-
-    ---@class SelectDistrictTags
-    ---@field district_id ObjectID
     local select_tags = {mod="fp", on_gui_click="select_district", district_id=district.id}
     local select_button = subheader.add{type="button", tags=select_tags, caption=selection_caption,
         style="list_box_item", enabled=(not selected), mouse_button_filter={"left"}}
@@ -330,6 +331,21 @@ local function build_districts_box(player)
     refresh_districts_box(player)
 end
 
+---@param player LuaPlayer
+---@param event PlayerEventData
+local function move_held_district(player, event)
+    if not main_dialog.is_in_focus(player) then return end
+
+    local district = lib.gui.held_object(player, "districts_box")  ---@as District?
+    if not district then return end
+
+    local direction = (event.input_name == "fp_move_up") and "previous" or "next"
+    district.parent:shift(district, direction, 1)
+
+    lib.gui.run_refresh(player, "districts_box")
+    lib.gui.run_refresh(player, "district_list")
+end
+
 -- ** EVENTS **
 local listeners = {}  ---@type ListenerDefinitions
 
@@ -348,6 +364,7 @@ listeners.gui = {
                 ui_state.held_object_id = nil  -- consume the held object
 
                 lib.gui.run_refresh(player, "districts_box")
+                lib.gui.run_refresh(player, "district_list")
             end
         },
         {
@@ -358,16 +375,6 @@ listeners.gui = {
                 ui_state.held_object_id = (tags.district_id ~= ui_state.held_object_id)
                     and tags.district_id or nil
                 lib.gui.run_refresh(player, "districts_box")
-            end
-        },
-        {
-            name = "select_district",
-            handler = function(player, tags, _)
-                ---@cast tags SelectDistrictTags
-                local selected_district = OBJECT_INDEX[tags.district_id]  ---@as District
-                lib.context.set(player, selected_district)
-                main_dialog.toggle_districts_view(player, false)
-                lib.gui.run_refresh(player, "all")
             end
         },
         {
@@ -424,28 +431,16 @@ listeners.gui = {
             end
         },
         {
-            name = "act_on_district_product",
+            name = "act_on_district_item",
             actions_table = {
+                create_producing_factory = {shortcut="left", core=true, enable=lib.actions.can_add_recipe,
+                    show=function(flags) return not flags.consume end},
+                create_consuming_factory = {shortcut="left", core=true, enable=lib.actions.can_add_recipe,
+                    show=function(flags) return flags.consume end},
                 copy = {shortcut="shift-right"},
-                put_into_cursor = {shortcut="alt-right"},
-                factoriopedia = {shortcut="alt-left"}
-            },
-            handler = handle_item_button_click
-        },
-        {
-            name = "act_on_district_ingredient",
-            actions_table = {
-                create_factory = {shortcut="left", show=true},
-                copy = {shortcut="shift-right"},
-                put_into_cursor = {shortcut="alt-right"},
-                factoriopedia = {shortcut="alt-left"}
-            },
-            handler = handle_item_button_click
-        },
-        {
-            name = "act_on_district_special_ingredient",
-            actions_table = {
-                create_factory = {shortcut="left", show=true}
+                pipette = {input="pipette", enable=lib.actions.can_pipette},
+                put_into_combinator = {input="put_into_combinator", enable=lib.actions.can_put_into_combinator},
+                factoriopedia = {shortcut="alt-left", enable=lib.actions.can_open_factoriopedia}
             },
             handler = handle_item_button_click
         }
@@ -465,6 +460,9 @@ listeners.gui = {
 }  ---@as GUIListenerDefinition
 
 listeners.player = {
+    fp_move_up = move_held_district,
+    fp_move_down = move_held_district,
+
     build_gui_element = function(player, event)
         ---@cast event BuildGUIElementEventData
         if event.trigger == "main_dialog" then

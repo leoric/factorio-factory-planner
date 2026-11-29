@@ -1,9 +1,9 @@
 ---@class UtilityDialogModalData: ModalData
 ---@field recalculate boolean
----@field missing_items MissingItem[]
+---@field required_items ComponentItem[]
 ---@field factory_index ObjectID[]
 
----@alias MissingItem {name: string, quality: string, required_amount: integer, missing_amount: number}
+---@alias ComponentItem {name: string, quality: string, required_amount: integer, missing_amount: number}
 
 -- ** LOCAL UTIL **
 ---@alias UtilityBoxType "components" | "blueprints" | "notes" | "productivity_boni"
@@ -60,6 +60,7 @@ end
 ---@return table<string, integer>
 local function queued_craft_amounts(player)
     local amounts = {}  ---@type table<string, integer>
+    if player.physical_controller_type ~= defines.controllers.character then return {} end
     for _, entry in pairs(player.crafting_queue or {}) do
         if not entry.prerequisite then  -- prerequisites are transitory, so ignore
             for _, product in pairs(prototypes.recipe[entry.recipe].products) do
@@ -122,6 +123,8 @@ function utility_structures.components(player, modal_data)
     if scope == "Factory" then relevant_object = relevant_object--[[@as Factory]].top_floor end
     local component_data = relevant_object--[[@as Floor]]:get_component_data(skip_done, nil)
 
+    local any_missing_items = false
+
     ---@param type "machine" | "module"
     local function refresh_component_flow(type)
         local component_row = modal_elements["components_" .. type .. "_flow"]
@@ -130,7 +133,7 @@ function utility_structures.components(player, modal_data)
         local main_inventory = player.get_main_inventory()
         local queued_amounts = queued_craft_amounts(player)
         local frame_components = component_row.add{type="frame", direction="horizontal", style="fp_frame_light_slots"}
-        local table_components = frame_components.add{type="table", column_count=10, style="filter_slot_table"}
+        local table_components = frame_components.add{type="table", column_count=8, style="filter_slot_table"}
 
         for _, component in pairs(component_data[type .. "s"]) do  ---@cast component ComponentDataSet
             if component.amount > 0 then
@@ -144,14 +147,13 @@ function utility_structures.components(player, modal_data)
                 local normal_quality = (quality_proto.name == "normal")
                 local amount_queued = (normal_quality) and queued_amounts[proto.name] or 0
 
-                if missing_amount > 0 then
-                    table.insert(modal_data.missing_items, {
-                        name = proto.name,
-                        quality = quality_proto.name,
-                        required_amount = required_amount,
-                        missing_amount = missing_amount
-                    })
-                end
+                table.insert(modal_data.required_items, {
+                    name = proto.name,
+                    quality = quality_proto.name,
+                    required_amount = required_amount,
+                    missing_amount = missing_amount
+                })
+                if missing_amount > 0 then any_missing_items = true end
 
                 -- Queued crafts count towards the demand, since they'll arrive on their own
                 local amount_covered = amount_in_inventory + amount_queued
@@ -174,7 +176,8 @@ function utility_structures.components(player, modal_data)
                 local tags = {mod="fp", on_gui_click="utility_craft_items", item_name=proto.name,
                     quality=quality_proto.name, required_amount=required_amount}
                 table_components.add{type="sprite-button", tags=tags, sprite=("item/" .. proto.name),
-                    number=required_amount, tooltip=tooltip, quality=quality_proto.name, style=button_style,
+                    number=required_amount, secondary_number=amount_in_inventory,
+                    tooltip=tooltip, quality=quality_proto.name, style=button_style,
                     mouse_button_filter={"left-and-right"}}
             end
         end
@@ -186,21 +189,21 @@ function utility_structures.components(player, modal_data)
         end
     end
 
-    modal_data.missing_items = {}  -- a flat structure works because there is no overlap between machines and modules
+    modal_data.required_items = {}  -- a flat structure works because there is no overlap between machines and modules
     refresh_component_flow("machine")
     refresh_component_flow("module")
 
-    local any_missing_items = (next(modal_data.missing_items) ~= nil)
     local no_items_necessary = {"fp.utility_no_items_necessary", {"fp.pl_" .. scope:lower(), 1}}
 
     ---@param name "combinator" | "request"
-    local function configure_button(name)
+    ---@param enabled boolean
+    local function configure_button(name, enabled)
         local button = modal_elements[name .. "_button"]
-        button.enabled = any_missing_items
-        button.tooltip = (any_missing_items) and {"fp.utility_" .. name .. "_tt"} or no_items_necessary
+        button.enabled = enabled
+        button.tooltip = (enabled) and {"fp.utility_" .. name .. "_tt"} or no_items_necessary
     end
-    configure_button("combinator")
-    configure_button("request")
+    configure_button("combinator", next(modal_data.required_items) ~= nil)
+    configure_button("request", any_missing_items)
 end
 
 ---@param player LuaPlayer
@@ -209,14 +212,20 @@ function utility_structures.blueprints(player, modal_data)
     local modal_elements = modal_data.modal_elements
     local blueprints_box = add_utility_box(player, modal_elements, "content_frame", "blueprints", true, false)
     blueprints_box.style.margin = {4, 0}
+    local flow_blueprints = blueprints_box.add{type="flow", direction="horizontal"}
 
     -- Disable all actions besides transfer (trash is disabled by default)
-    local inventory_blueprints = blueprints_box.add{type="inventory", slots_per_row=MAGIC_NUMBERS.blueprint_limit,
+    local inventory_blueprints = flow_blueprints.add{type="inventory", slots_per_row=MAGIC_NUMBERS.blueprint_limit,
         tags={mod="fp", on_gui_inventory_action="utility_blueprints"}, handle_cursor_split=false,
         handle_open_item=false, handle_open_mod_item=false}
 
     local factory = lib.context.get(player, "Factory")  ---@as Factory
     inventory_blueprints.inventory = factory.blueprints_inventory
+
+    local button_blueprints = flow_blueprints.add{type="sprite-button", sprite="item/blueprint",
+        style="slot_button", tags={mod="fp", on_gui_click="utility_item_combinator", blueprint=true},
+        tooltip={"fp.utility_create_blueprint"}, enabled=factory.valid, mouse_button_filter={"left"}}
+    button_blueprints.style.padding = 3
 end
 
 ---@param player LuaPlayer
@@ -229,7 +238,7 @@ function utility_structures.notes(player, modal_data)
         tags={mod="fp", on_gui_text_changed="factory_notes"}}
     text_box.style.vertically_stretchable = true
     text_box.style.minimal_height = 320
-    text_box.style.width = 480
+    text_box.style.width = 400
     text_box.word_wrap = true
 end
 
@@ -286,12 +295,17 @@ function utility_structures.productivity_boni(player, modal_data)
     local force_recipes = player.force.recipes
     for recipe_name, _ in pairs(PRODUCTIVITY_RECIPES) do
         if not force_recipes[recipe_name] or force_recipes[recipe_name].enabled then
-            local caption = (recipe_name == "custom-mining")
-                and {"", "[img=utility/mining_drill_productivity_bonus_modifier_icon]  ", {"fp.mining_recipes"}}
-                or {"", "[recipe=" .. recipe_name .. "]  ", prototypes.recipe[recipe_name].localised_name}
+            local caption
+            if recipe_name == "custom-mining" then
+                caption = {"", "[img=fp_mining_productivity]  ", {"fp.mining_recipes"}}
+            elseif recipe_name == "custom-research" then
+                caption = {"", "[img=fp_research_productivity]  ", {"fp.research_recipes"}}
+            else
+                caption = {"", "[recipe=" .. recipe_name .. "]  ", prototypes.recipe[recipe_name].localised_name}
+            end
             table.add{type="label", caption=caption}.style.width = 250
 
-            local recipe_productivity = lib.get_recipe_productivity(player.force, recipe_name)
+            local recipe_productivity = lib.effects.get_recipe_productivity(player.force, recipe_name)
             local percentage = recipe_productivity * 100 / MAGIC_NUMBERS.effect_precision
             table.add{type="label", caption=(("%+d"):format(percentage) .. "%")}
 
@@ -322,13 +336,18 @@ local function handle_scope_change(player, tags, event)
 end
 
 
+---@class UtilityItemCombinatorTags
+---@field blueprint boolean?
+
 ---@param player LuaPlayer
+---@param tags UtilityItemCombinatorTags
 ---@param event EventData.on_gui_click
-local function handle_item_combinator(player, _, event)
+local function handle_item_combinator(player, tags, event)
     local modal_data = lib.globals.modal_data(player)  ---@as UtilityDialogModalData
     local item_filters = {}
 
-    for _, item in pairs(modal_data.missing_items) do
+    for _, item in pairs(modal_data.required_items) do
+        if event.shift and item.missing_amount <= 0 then goto skip_item end
         table.insert(item_filters, {
             type = "item",
             name = item.name,
@@ -336,8 +355,62 @@ local function handle_item_combinator(player, _, event)
             comparator = "=",
             count = (event.shift) and item.missing_amount or item.required_amount
         })
+        ::skip_item::
     end
-    lib.cursor.set_item_combinator(player, item_filters)
+
+    local metadata
+    if tags.blueprint then
+        local factory = lib.context.get(player, "Factory")  ---@as Factory
+        local timescale = lib.globals.preferences(player).timescale
+        local description = {}
+
+        ---@param direction string
+        ---@param proto FPItemPrototype
+        ---@param amount number
+        local function describe_item(direction, proto, amount)
+            local unit = (timescale == 1) and "/s" or "/m"
+            if proto.special then
+                unit = lib.is_special_power_item(proto.name) and " W" or "/m"
+            elseif proto.fixed_unit then
+                unit = ""
+            else
+                amount = amount * timescale
+            end
+            local icon = (proto.type == "entity") and "[img=" .. proto.sprite .. "]"
+                or "[" .. proto.type .. "=" .. (proto.base_name or proto.name) .. "]"
+            local temperature = proto.temperature and " (" .. proto.temperature .. "°C)" or ""
+            table.insert(description, direction .. " " .. icon .. temperature .. " "
+                .. lib.format.number(amount, MAGIC_NUMBERS.formatting_precision) .. unit)
+        end
+
+        local icons = {}  ---@type BlueprintSignalIcon[]
+        local described_ingredients = {}  ---@type table<FPItemPrototype, boolean>
+        for item in factory:iterator() do
+            local proto = item.proto  ---@as FPItemPrototype
+            local ingredient = (item.category == "ingredient")
+            describe_item(ingredient and "←" or "→", proto, item.amount)
+            if ingredient then described_ingredients[proto] = true end
+            if #icons < 4 and proto.type ~= "entity" then
+                table.insert(icons, {index=#icons + 1, signal={type=proto.type, name=proto.base_name or proto.name}})
+            end
+        end
+        local separate_ingredients = (#description > 0)
+        for _, ingredient in ipairs(factory.top_floor.ingredients) do
+            if not described_ingredients[ingredient.proto] then
+                if separate_ingredients then
+                    table.insert(description, "")
+                    separate_ingredients = false
+                end
+                describe_item("←", ingredient.proto--[[@as FPItemPrototype]], ingredient.amount)
+            end
+        end
+        if factory.notes ~= "" then
+            if next(description) then table.insert(description, "") end
+            table.insert(description, factory.notes)
+        end
+        metadata = {label=factory.name, icons=icons, description=table.concat(description, "\n")}
+    end
+    lib.cursor.set_item_combinator(player, item_filters, metadata)
 
     lib.gui.close_dialog(player, "cancel")
     main_dialog.toggle(player)
@@ -356,7 +429,9 @@ local function handle_item_request(player, _, _)
         local new_section = requester_point.add_section()  ---@cast new_section -nil
 
         local modal_data = lib.globals.modal_data(player)  ---@as UtilityDialogModalData
-        for index, item in pairs(modal_data.missing_items) do
+        local index = 1
+        for _, item in pairs(modal_data.required_items) do
+            if item.missing_amount <= 0 then goto skip_item end
             new_section.set_slot(index, {
                 value = {
                     name = item.name,
@@ -365,6 +440,8 @@ local function handle_item_request(player, _, _)
                 },
                 min = item.required_amount
             })
+            index = index + 1
+            ::skip_item::
         end
 
         fly_text(player, {"fp.utility_logistics_request_set"})
@@ -512,7 +589,7 @@ end
 local function close_utility_dialog(player, _)
     local modal_data = lib.globals.modal_data(player)  ---@as UtilityDialogModalData
     if modal_data.recalculate then
-        solver.update(player)
+        solver.update(player, nil, true)
         lib.gui.run_refresh(player, "production")
     end
 end

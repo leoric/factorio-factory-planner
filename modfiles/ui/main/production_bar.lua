@@ -11,8 +11,7 @@ local function refresh_production(player, _, _)
     else
         local factory = lib.context.get(player, "Factory")  ---@as Factory?
         if factory and factory.valid then
-            factory.simplex_basis = nil
-            solver.update(player, factory)
+            solver.update(player, factory, true)
             lib.gui.run_refresh(player, "production")
         end
     end
@@ -30,15 +29,14 @@ local function refresh_production_bar(player)
     local districts_view = ui_state.districts_view
     production_bar_elements.factory_flow.visible = (not districts_view)
     production_bar_elements.district_flow.visible = districts_view
+    local invalid_factory_selected = factory and not factory.valid or false
 
     if not districts_view then
-        local invalid_factory_selected = (factory and not factory.valid) or false
         production_bar_elements.validity_label.visible = invalid_factory_selected
     end
 
-    local factory_valid = factory ~= nil and factory.valid
-    production_bar_elements.timescale_switch.visible = factory_valid
-    ui_state.main_elements.views_flow.visible = factory_valid
+    production_bar_elements.timescale_switch.visible = not invalid_factory_selected
+    ui_state.main_elements.views_flow.visible = not invalid_factory_selected
 end
 
 
@@ -77,10 +75,11 @@ local function build_production_bar(player)
     local label_districts = flow_districts.add{type="label", caption={"fp.pu_district", 2}, style="frame_title"}
     label_districts.style.padding = {-1, 8}
 
-    local button_add = flow_districts.add{type="button", caption={"fp.add_district"}, style="fp_button_green",
+    local button_add = flow_districts.add{type="sprite-button", sprite="utility/add",
+        tooltip={"fp.add_district"}, style="fflib_tool_button_light_green",
         tags={mod="fp", on_gui_click="add_district"}, mouse_button_filter={"left"}}
-    button_add.style.height = 26
-    button_add.style.left_margin = 12
+    button_add.style.size = {26, 26}
+    button_add.style.padding = 1
 
     -- Shared bar
     subheader.add{type="empty-widget", style="fflib_horizontal_pusher"}
@@ -133,7 +132,12 @@ listeners.gui = {
             name = "add_district",
             handler = function(player, _, _)
                 local realm = lib.globals.player_table(player).realm
-                local new_district = District.init()
+                local names = {}
+                for district in realm:iterator() do names[district.name] = true end
+                local number = realm:count() + 1
+                while names["District " .. number] do number = number + 1 end
+
+                local new_district = District.init("District " .. number)
                 realm:insert(new_district)
                 lib.context.set(player, new_district)
                 lib.gui.run_refresh(player, "all")
