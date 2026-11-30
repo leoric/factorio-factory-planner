@@ -1,11 +1,11 @@
 {
-    "name": "factoryplanner",
-    "version": "2.1.713",
-    "title": "Factory Planner",
-    "author": "Therenas",
-    "factorio_version": "2.1",
-    "dependencies": [
-        "base >= 2.1.25",
-        "(?) pypostprocessing"
-    ]
+  "name": "factoryplanner",
+  "version": "2.1.722",
+  "title": "Factory Planner",
+  "author": "Therenas",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1.25",
+    "(?) pypostprocessing"
+  ]
 }
