@@ -296,7 +296,7 @@ function modal_dialog.open_context_menu(player, menu_tags, handler, actions, loc
     local flags = menu_tags.flags  ---@as GUIActionFlags?
     local swapped = lib.actions.is_click_swapped(player, handler, flags)
 
-    for _, action in pairs(actions) do
+    for _, action in ipairs(actions) do
         if not lib.actions.is_visible(action, flags) then goto continue end
 
         ---@class ChooseContextActionTags
